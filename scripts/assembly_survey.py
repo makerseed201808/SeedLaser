@@ -89,23 +89,27 @@ def classify(parts: list[dict], calls: collections.Counter) -> str:
     return '直角 + 隔板 / 插孔' if holes else '直角指接'
 
 
-def verify(parts: list[dict], t: float) -> dict:
-    """已摆好的板：穿透对数、是否全部连通（按接触关系）."""
-    placed = [p for p in parts if p.get('face') or str(p.get('id', '')).startswith('inner')]
+def verify(parts: list[dict], t: float, groups: int = 1) -> dict:
+    """已摆好的板：穿透对数、是否连通（按接触关系；一个模型拼成几组时，连通块不能比组数多）."""
+    placed = [p for p in parts if model3d._is_placed(p)]
     ids = [p['id'] for p in placed]
     rep = model3d.pose_report(parts, t, {}, ids)
     collide = sum(len(v['collide']) for v in rep.values()) // 2
     seen: set[str] = set()
-    if ids:
-        stack = [ids[0]]
-        seen.add(ids[0])
+    comps = 0
+    for start in ids:
+        if start in seen:
+            continue
+        comps += 1
+        stack = [start]
+        seen.add(start)
         while stack:
             q = rep.get(stack.pop(), {'touch': [], 'collide': []})
             for nb in q['touch'] + q['collide']:
                 if nb not in seen:
                     seen.add(nb)
                     stack.append(nb)
-    return {'placed': len(placed), 'collide': collide, 'connected': len(seen) == len(ids) and bool(ids)}
+    return {'placed': len(placed), 'collide': collide, 'groups': comps, 'connected': bool(ids) and comps <= groups}
 
 
 def survey_one(api: backend.Api, name: str) -> dict:
@@ -124,8 +128,11 @@ def survey_one(api: backend.Api, name: str) -> dict:
     row['parts'] = len(parts)
     row['category'] = classify(parts, calls)
     if r.get('assembled'):
-        row['how'] = '试验算法' if r.get('auto') else '配方'
-        row.update(verify(r['parts'], float(r['thickness'])))
+        base = '试验算法' if r.get('auto') else '配方'
+        if r.get('joint'):
+            base = '按边配对' if r['joint'] == 'full' else base + ' + 按边配对'
+        row['how'] = base
+        row.update(verify(r['parts'], float(r['thickness']), int(r.get('joint_groups') or 1)))
     row['ok'] = bool(r.get('assembled')) and row['collide'] == 0 and row['connected']
     row['full'] = row['ok'] and row['placed'] == row['parts']
     return row
@@ -160,7 +167,9 @@ def render_md(rows: list[dict]) -> str:
     s = summary(rows)
     out = ['# 快速建模自动装配普查', '',
            '> 本文件由 `scripts/assembly_survey.py --write` 生成，不要手改。每个模型用默认参数生成一次。',
-           '> 「能拼」= 软件给出了 3D 装配位置；「验收通过」= 摆好的板零穿透并且全部连通；「全部板都拼上」= 验收通过且没有剩下平放在旁边的板。',
+           '> 「能拼」= 软件给出了 3D 装配位置；「验收通过」= 摆好的板零穿透并且连通（一个模型拼成几组时，比如盒身 + 盒盖，每组各自连通）；「全部板都拼上」= 验收通过且没有剩下平放在旁边的板。',
+           '> 「怎么拼」：配方 = 手写的摆法；试验算法 = 按长宽高往 6 个面上试；按边配对 = 按记录下来的指接卡榫（凸齿边 ↔ 凹齿边 / 插孔）配对后摆放（D 线）。',
+           '> **「验收通过」只说明不穿透、连得上，不等于摆得和实物一样**——按边配对的结果还没有逐个和实物 / 上游照片核对过，见 docs/GOAL.md。',
            '> 分类按生成器用到的画法推断（活铰链 → 弯板；多边形 / 梯形等画法或非矩形板 → 非直角或异形；没有任何卡榫边 → 平面件），用来排优先级。', '',
            '## 汇总', '',
            '| 分类 | 模型数 | 能拼 | 验收通过 | 全部板都拼上 |', '|---|---:|---:|---:|---:|']

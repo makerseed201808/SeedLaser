@@ -41,6 +41,40 @@ class PartInfo:
     edge_objs: list = field(default_factory=list)
 
 
+_EDGE_HOOKS_INSTALLED = False
+
+
+def _install_edge_hooks() -> None:
+    """让指接卡榫的两种画法在画的时候通知当前的 Recorder（D 线：按卡榫边自动装配）.
+
+    生成器里有不少边是临时建的实例（不在 box.edges 里），实例属性覆盖盖不住，所以在类上套一层：
+    没有 Recorder 在记录时（box 上没有 _seed_recorder）原样调用，画出来的图不变。不改 boxes 的源码文件。
+    """
+    global _EDGE_HOOKS_INSTALLED
+    if _EDGE_HOOKS_INSTALLED:
+        return
+    _EDGE_HOOKS_INSTALLED = True
+    import boxes.edges as be
+
+    def wrap(cls, kind):
+        orig = cls.__call__
+
+        def hooked(self, *a, **kw):
+            rec = getattr(getattr(self, "boxes", None), "_seed_recorder", None)
+            if rec is not None:
+                try:
+                    rec._joint_event(kind, self, a, kw)
+                except Exception:
+                    pass  # 记录失败不能影响正常渲染
+            return orig(self, *a, **kw)
+        hooked._seed_orig = orig
+        cls.__call__ = hooked
+
+    wrap(be.FingerJointEdge, "edge")     # 凸齿 f / 凹齿 F（以及继承它们的边）
+    wrap(be.FingerHoles, "holes")        # 板面上的一排插孔（h 边里的那排也走这里）
+    wrap(be.FlexEdge, "flex")            # 活铰链：这块板要弯起来，不能当平板摆
+
+
 class Recorder:
     """挂到 boxes 实例上，记录每个零件的坐标系."""
 
@@ -48,6 +82,9 @@ class Recorder:
         self.box = box
         self.infos: list[PartInfo] = []
         self._pending: list[dict] = []
+        self.joint_events: list[dict] = []
+        _install_edge_hooks()
+        box._seed_recorder = self
         self._orig_move = box.move
         self._orig_rect = box.rectangularWall
         box.move = self._move           # 实例属性覆盖类方法
@@ -105,8 +142,46 @@ class Recorder:
             info.seq = len(self.infos)
             self.infos.append(info)
 
+    def _joint_event(self, kind: str, edge: Any, a: tuple, kw: dict) -> None:
+        """记下一条指接边 / 一排插孔：画在哪块板上、起点、方向、长度、齿的参数."""
+        box = self.box
+        st = edge.settings
+        m = box.ctx._m
+        if kind == "flex":
+            length = float(a[0] if a else kw["x"])
+            p0, p1 = m * (0.0, 0.0), m * (length, 0.0)
+            k = "X"
+        elif kind == "edge":
+            length = float(a[0] if a else kw["length"])
+            p0, p1 = m * (0.0, 0.0), m * (length, 0.0)
+            k = "f" if edge.positive else "F"
+        else:
+            x, y = float(a[0]), float(a[1])
+            length = float(a[2] if len(a) > 2 else kw["length"])
+            ang = math.radians(float(a[3] if len(a) > 3 else kw.get("angle", 90)))
+            p0 = m * (x, y)
+            p1 = m * (x + length * math.cos(ang), y + length * math.sin(ang))
+            k = "h"
+        if length <= 0:
+            return
+        self.joint_events.append({
+            "part": box.surface._p, "k": k, "p0": p0, "p1": p1, "len": length,
+            "sig": [round(float(getattr(st, n, 0) or 0), 4) for n in ("finger", "space", "surroundingspaces")],
+            "angle": round(float(getattr(st, "angle", 90) or 0), 3),
+        })
+
+    def joints_for(self, part: Any, inv: Affine) -> list[dict]:
+        out = []
+        for ev in self.joint_events:
+            if ev["part"] is not part:
+                continue
+            a, b = inv * ev["p0"], inv * ev["p1"]
+            out.append({"k": ev["k"], "a": [round(a[0], 4), round(a[1], 4)], "b": [round(b[0], 4), round(b[1], 4)],
+                        "len": round(ev["len"], 4), "sig": ev["sig"], "angle": ev["angle"]})
+        return out
+
     def detach(self) -> None:
-        for name in ("move", "rectangularWall"):
+        for name in ("move", "rectangularWall", "_seed_recorder"):
             self.box.__dict__.pop(name, None)
 
     # ------------------------------------------------------------ geometry
@@ -175,6 +250,8 @@ class Recorder:
                 "etch": [_round_pts(l) for l in loops_etch],
                 "lines": [_round_pts(l) for l in open_lines],
                 "bbox": _bbox(outer),
+                # 这块板上的指接卡榫（名义坐标）：k = f 凸齿边 / F 凹齿边 / h 一排插孔的中线 / X 活铰链段；a → b 是那条线
+                "joints": self.joints_for(part, inv),
             })
         return out
 
@@ -375,8 +452,112 @@ def _close(a: float, b: float, tol: float = 0.01) -> bool:
     return abs(a - b) <= tol
 
 
-def assemble(name: str, box: Any, parts: list[dict]) -> dict:
-    """给每块零件分配 id / 中文名 / 3D 矩阵。修改 parts 原地，返回汇总信息."""
+def assemble(name: str, box: Any, parts: list[dict], joints: bool = True) -> dict:
+    """给每块零件分配 id / 中文名 / 3D 矩阵。修改 parts 原地，返回汇总信息.
+
+    顺序：手写配方 → 试验算法（auto_assemble）→ 按卡榫边配对（assembly.solve）。
+    前两步摆好的板保持原来的 id 和位置（已保存项目里的开孔 / 文字按 id 存），按边配对只把剩下的板接上去；
+    前两步都摆不出来时，按边配对从头摆。joints=False：只要 id / 名字 / mirror（导出时用），不算按边配对。
+    """
+    summary = _assemble_base(name, box, parts)
+    if not joints or name in JOINT_DENY:
+        return summary
+    import copy
+    backup = [copy.copy(p) for p in parts]
+    try:
+        summary = _attach_by_joints(parts, summary)
+    except Exception:
+        for p, q in zip(parts, backup):       # 按边配对出错不能影响原来的结果
+            p.clear()
+            p.update(q)
+    return summary
+
+
+# 按边配对摆出来能通过检查、但人工看过结果不对的生成器（继续平铺显示）。
+#   TriangleLamp：三棱柱，相邻两面夹角 60°，现在的配合规则只有直角
+JOINT_DENY = {"TriangleLamp"}
+
+
+def _is_placed(p: dict) -> bool:
+    return bool(p.get("face") or p.get("joined") or str(p.get("id", "")).startswith("inner"))
+
+
+def _attach_by_joints(parts: list[dict], summary: dict) -> dict:
+    import numpy as np
+    import assembly
+    t = float(summary["thickness"])
+    real = [p for p in parts if p.get("label") != "校准尺" and p.get("id") != "reference"]
+    seeds = {i: _np_matrix(p["matrix"]) for i, p in enumerate(real) if _is_placed(p)}
+    mirrors = {id(p): p.get("mirror", False) for p in parts}
+    res = None
+    if seeds and summary.get("auto"):
+        # 试验算法摆出来的只是「不穿透」，不一定对；按边配对从头摆能摆上同样多或更多的板时，用按边配对的
+        # （板的 id 和名字不变，已保存项目里按 id 存的开孔 / 文字还在）
+        res = assembly.solve(real, t, _Solid, None)
+        if res is not None and len(res["placed"]) >= len(seeds):
+            for p in real:
+                p["face"] = None
+            seeds = {}
+        else:
+            res = None
+    if res is None:
+        res = assembly.solve(real, t, _Solid, seeds or None)
+    if res is None:
+        return summary
+    for i in res["new"] if seeds else res["placed"]:
+        p, M = real[i], res["placed"][i]
+        # 只改位置；mirror（开孔 / 文字按「从外面看」还是按图纸方向）保持原样，已保存项目导出的图不变
+        p.update(joined=True, matrix=[float(x) for x in M.T.ravel()])
+    placed = [p for p in real if _is_placed(p)]
+    floating = [p for p in parts if not _is_placed(p)]
+    # 最后再整体验一遍：零穿透，按接触关系连成的块数不超过组数；不过就放弃按边配对的结果
+    rep = pose_report(real, t, {}, [p["id"] for p in placed])
+    for p in real:
+        p.pop("_solid", None)
+    if any(v["collide"] for v in rep.values()):
+        raise ValueError("按边配对的结果有穿透")
+    seen: set[str] = set()
+    comps = 0
+    for p in placed:
+        if p["id"] in seen:
+            continue
+        comps += 1
+        stack = [p["id"]]
+        seen.add(p["id"])
+        while stack:
+            for nb in rep[stack.pop()]["touch"]:
+                if nb not in seen:
+                    seen.add(nb)
+                    stack.append(nb)
+    if comps > res["groups"]:
+        raise ValueError("按边配对的结果没有连成一体")
+    # 包围范围：所有摆好的板的外轮廓角点
+    lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+    for p in placed:
+        M = _np_matrix(p["matrix"])
+        x0, y0, x1, y1 = p["bbox"]
+        for u, v in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+            for w in (0.0, t):
+                q = (M @ np.array([u, v, w, 1.0]))[:3]
+                lo, hi = np.minimum(lo, q), np.maximum(hi, q)
+    if seeds and summary.get("bounds"):
+        b = summary["bounds"]
+        lo, hi = np.minimum(lo, b[:3]), np.maximum(hi, b[3:])
+    out = dict(summary)
+    if not seeds:
+        out.update(assembled=True, auto=True,
+                   dims=[float(hi[0] - lo[0] - 2 * t), float(hi[1] - lo[1] - 2 * t), float(hi[2] - lo[2] - 2 * t)])
+    out.update(bounds=[float(x) for x in (*lo, *hi)], placed=len(placed),
+               floating=len([p for p in floating if p.get("id") != "reference"]),
+               joint="attach" if seeds else "full", joint_pairs=len(res["pairs"]),
+               joint_groups=res["groups"])
+    _layout_flat(floating, start_x=float(hi[0]) + 30, z=float(lo[2]) - 0.5, prefix="extra", grid=True)
+    for p in parts:
+        p["mirror"] = mirrors[id(p)]
+    return out
+
+
+def _assemble_base(name: str, box: Any, parts: list[dict]) -> dict:
     t = float(box.thickness)
     dims = _box_dims(name, box) if name in SUPPORTED_3D else None
     assembled = dims is not None
@@ -740,7 +921,7 @@ def apply_project(name: str, box: Any, rec: Recorder, project: dict | None) -> l
         return notes
 
     parts = rec.extract()
-    assemble(name, box, parts)
+    assemble(name, box, parts, joints=False)   # 导出只用到 id 和 mirror，和按边配对无关
     by_index = {p["index"]: p for p in parts}
     surface = box.surface
     ctx = box.ctx
@@ -1034,7 +1215,7 @@ def check_collisions(parts: list[dict], t: float) -> int:
     import numpy as np
     sol = []
     for p in parts:
-        if p.get("face") or p.get("id", "").startswith("inner"):
+        if _is_placed(p):
             s = _Solid(p, t)
             s.place(np.array(p["matrix"], float).reshape(4, 4).T)
             sol.append(s)

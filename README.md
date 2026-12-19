@@ -167,6 +167,7 @@ SeedLaser/
 ├── sketch2d.py                二维几何：曲线展平、实体判定、偏移、文字排版、描摹，导出时的补偿 / 水口 / 共边
 ├── freedesign.py              自由设计（FreeDesign 生成器）：按画板位置或排版（天际线）导出、3D 用的板件列表
 ├── model3d.py                 快速建模的板件 → 3D、自动装配、干涉 / 咬合检查、字体
+├── assembly.py                按卡榫边配对的自动装配（凸齿边 ↔ 凹齿边 / 插孔）
 ├── dxfout.py                  内置 DXF 导出（SVG → DXF R12，按图层）
 ├── codes2d.py                 二维码 / 条形码（Code 128）轮廓
 ├── web/                       前端
