@@ -255,7 +255,15 @@ class Solver:
         if out and (len(out) > 1 or out[0][0] < 2):
             # 定不下来的时候（只对上一条边，或者有几种并列的摆法，比如隔板朝上还是朝下）看哪种摆法能让后面的板合上转角
             out = [(n, self.closure(qi, M, placed, used), con, M, ps) for n, _c, con, M, ps in out]
-        out.sort(key=lambda x: (-x[0], -x[1], -x[2]))
+        if len(out) > 1:
+            # 还并列的话选离已摆好的板近的（装在盒子里面，而不是从外面贴上去）
+            ctr = np.mean([(Mi @ self.solids[i].local.mean(1))[:3] for i, Mi in placed.items()
+                           if self.solids[i].local.shape[1]], axis=0)
+            loc = self.solids[qi].local.mean(1)
+
+            def far(M):
+                return round(float(np.linalg.norm((M @ loc)[:3] - ctr)), 3)
+            out.sort(key=lambda x: (-x[0], -x[1], far(x[3]), -x[2]))
         return out
 
     def complete(self, placed: dict[int, np.ndarray], used: set) -> bool:
@@ -366,38 +374,81 @@ def pick_root(solver: Solver, skip=()) -> int | None:
     return None if best is None else best[1]
 
 
+_FLAT_WORDS = {"bottom", "top", "base", "floor", "lid", "shelf", "horizontal"}
+_STAND_WORDS = {"left", "right", "front", "back", "wall", "side", "vertical"}
+
+
 def _upright(solver: Solver, placed: dict[int, np.ndarray]) -> np.ndarray:
     """给整组找一个「正着放」的朝向：返回要左乘到每块板世界矩阵上的 4×4.
 
-    在 6 个轴向里选「下」：那一侧最外面要有一块平躺的板当底；对面没有板（开口朝上）的优先，其次底板面积大的优先。
+    在 6 个轴向里选「上」，按分数：
+      1. 立着的板在图纸上是不是正着画的——生成器画墙板时一般宽在 x、高在 y，所以立着的板的图纸 y 方向大多就是「上」
+         （按面积加权，朝上加分、朝下减分）；
+      2. 最下面有一块平躺的板当底（加分），顶上没有板（开口朝上，再加一点）；
+      3. 没有任何一块板的板面朝着这个方向（塔、管子的轴向），立起来（加一点）；
+      4. 生成器给板起的名字（bottom / top / shelf 应该平躺，left / right / front / back / wall 应该立着；bottom 在下、top 在上）——
+         有名字时这一条分量最重。
     """
+    # 先把坐标轴对到「和最多的板对齐」的那块板上（起点板可能是斜着的隔板或屋顶，整组会跟着歪）：
+    # 以某块板的三个方向当坐标轴时，板面法线和其中一个轴平行的板最多（一样多时比总面积）
+    def aligned(i):
+        R = placed[i][:3, :3]
+        hit = [j for j, Mj in placed.items() if np.abs(R.T @ Mj[:3, 2]).max() > 0.999]
+        return len(hit), round(sum(solver.area[j] for j in hit), 3), solver.area[i]
+    big = max(placed, key=aligned)
+    A = np.eye(4)
+    A[:3, :3] = placed[big][:3, :3].T
+    placed = {i: A @ M for i, M in placed.items()}
+    for i, M in placed.items():
+        solver.solids[i].place(M)
     pts = np.concatenate([solver.solids[i].world[:3] for i in placed], axis=1)
     lo, hi = pts.min(1), pts.max(1)
     t = solver.t
+    total = sum(solver.area[i] for i in placed) or 1.0
     best = None
     for axis in range(3):
-        for sign in (-1.0, 1.0):
+        for sign in (-1.0, 1.0):                  # sign：「下」在这个轴的哪一头
+            up = np.zeros(3)
+            up[axis] = -sign
+            vote = 0.0
+            for i, M in placed.items():
+                if abs(M[axis, 2]) < 0.1:          # 板面的法线和「上」垂直：这块板是立着的
+                    vote += solver.area[i] * float(M[:3, 1] @ up)
+
             def cover(side: float) -> float:
                 a = 0.0
                 for i, M in placed.items():
-                    nrm = M[:3, 2]
-                    if abs(abs(nrm[axis]) - 1) > 1e-3:
+                    if abs(abs(M[axis, 2]) - 1) > 1e-3:
                         continue
-                    w = solver.solids[i].world[axis]
-                    pos = w.mean()
+                    pos = solver.solids[i].world[axis].mean()
                     edge = lo[axis] if side < 0 else hi[axis]
                     if abs(pos - edge) <= 1.5 * t:
                         a = max(a, solver.area[i])
                 return a
             bottom, top = cover(sign), cover(-sign)
-            label_hint = 0
+            # 生成器给板起的名字：bottom / top / shelf 这类应该平躺，left / right / front / back / wall 这类应该立着；
+            # bottom 在下半、top 在上半
+            label_hint = 0.0
+            mid = (lo[axis] + hi[axis]) / 2.0
             for i, M in placed.items():
-                lab = (solver.parts[i].get("label") or "").strip().lower()
-                if lab in ("bottom", "base", "floor") and abs(abs(M[axis, 2]) - 1) < 1e-3:
-                    w = solver.solids[i].world[axis].mean()
-                    if abs(w - (lo[axis] if sign < 0 else hi[axis])) <= 1.5 * t:
-                        label_hint = 1
-            key = (label_hint, bottom > 0, bottom > 0 and top == 0, bottom, -(hi[axis] - lo[axis]))
+                words = set((solver.parts[i].get("label") or "").lower().replace("_", " ").split())
+                flat, stand = words & _FLAT_WORDS, words & _STAND_WORDS
+                if bool(flat) == bool(stand):
+                    continue
+                lying = abs(abs(M[axis, 2]) - 1) < 1e-3
+                standing = abs(M[axis, 2]) < 0.1
+                share = solver.area[i] / total
+                label_hint += 2.0 * share * (1.0 if (lying if flat else standing) else -1.0)
+                if lying and flat:
+                    below = (solver.solids[i].world[axis].mean() - mid) * sign > 0     # 在「下」那一头
+                    if words & {"bottom", "base", "floor"}:
+                        label_hint += share * (1.0 if below else -1.0)
+                    elif words & {"top", "lid"}:
+                        label_hint += share * (-1.0 if below else 1.0)
+            # 没有任何一块板的板面朝着这个方向（像塔、管子的轴向）：立起来
+            free = 0.3 if all(abs(M[axis, 2]) < 0.9 for M in placed.values()) else 0.0
+            score = vote / total + (0.25 if bottom > 0 else 0.0) + (0.1 if bottom > 0 and top == 0 else 0.0) + free + label_hint
+            key = (round(score, 6), bottom, -(hi[axis] - lo[axis]))
             if best is None or key > best[0]:
                 best = (key, axis, sign)
     _k, axis, sign = best
@@ -424,7 +475,7 @@ def _upright(solver: Solver, placed: dict[int, np.ndarray]) -> np.ndarray:
         lo2, hi2 = p2.min(1), p2.max(1)
     # 取样点在板厚中间：最低点是底板的中面，所以底面在 lo - t/2；整体挪到和配方一样的位置（外表面在 -t）
     T[:3, 3] = -lo2 - np.array([t / 2.0, t / 2.0, t / 2.0])
-    return T
+    return T @ A
 
 
 def solve(parts: list[dict], t: float, solid_cls: Any, seeds: dict[int, np.ndarray] | None = None) -> dict | None:

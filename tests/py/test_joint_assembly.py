@@ -6,7 +6,8 @@
   3. 一个模型拼成两组（TwoPiece：盒身 + 盒盖）；带隔板的（CompartmentBox、WallTypeTray）；
   4. 带活铰链的板不参与（圆角盒子保持平铺）；人工否掉的模型（JOINT_DENY）保持平铺；
   5. 板的 id、名字、mirror 不因为按边配对而改变（已保存的项目按 id 存开孔 / 文字，导出按 mirror 翻面）；
-  6. 同一个模型算两次结果相同；摆好的板零穿透。
+  6. 同一个模型算两次结果相同；摆好的板零穿透；
+  7. 对照成品照片确认过的几处：Castle 的塔立着、BinTray 的底板在最下面、CoinDisplay 的架子在盒子里面。
 """
 import copy
 import itertools
@@ -90,6 +91,40 @@ r = model('BreadBox')
 assert not any(model3d._is_placed(p) and any(j['k'] == 'X' for j in p['joints']) for p in real(r)), '带活铰链的板不能摆上'
 for name in model3d.JOINT_DENY:
     assert not model(name).get('joint'), name
+
+# 4b) 摆正的朝向和并列摆法的取舍（对照 boxes.py 成品照片确认过的几个）
+def placed_parts(r):
+    return [p for p in real(r) if model3d._is_placed(p)]
+
+
+def extent(r):
+    t = r['thickness']
+    pts = []
+    for p in placed_parts(r):
+        M = model3d._np_matrix(p['matrix'])
+        x0, y0, x1, y1 = p['bbox']
+        pts += [(M @ np.array([u, v, w, 1.0]))[:3] for u in (x0, x1) for v in (y0, y1) for w in (0.0, t)]
+    pts = np.array(pts)
+    return pts.max(0) - pts.min(0)
+
+
+r = model('Castle')                      # 塔是立着的：高度最大
+e = extent(r)
+assert e[2] > e[0] + 50 and e[2] > e[1] + 50, ('Castle 的塔应该立着', e)
+r = model('BinTray')                     # 生成器标了 bottom 的板平躺在最下面
+bt = [p for p in placed_parts(r) if (p.get('label') or '') == 'bottom']
+assert bt and abs(abs(model3d._np_matrix(bt[0]['matrix'])[2, 2]) - 1) < 1e-6, 'BinTray 标了 bottom 的板应该平躺'
+zs = [center(p, model3d._np_matrix(p['matrix']), r['thickness'])[2] for p in placed_parts(r)]
+assert center(bt[0], model3d._np_matrix(bt[0]['matrix']), r['thickness'])[2] <= min(zs) + 1e-6, 'BinTray 的 bottom 应该在最下面'
+r = model('CoinDisplay')                 # 托币的小架子装在盒子里面，不是贴在盒子外面
+box = [p for p in placed_parts(r) if (p.get('label') or '').lower().startswith(('wall', 'top', 'bottom'))]
+inner = [p for p in placed_parts(r) if (p.get('label') or '').lower().startswith('coin')]
+assert len(box) == 6 and len(inner) >= 3, ([p.get('label') for p in placed_parts(r)])
+cs = np.array([center(p, model3d._np_matrix(p['matrix']), r['thickness']) for p in box])
+lo, hi = cs.min(0), cs.max(0)
+for p in inner:
+    c = center(p, model3d._np_matrix(p['matrix']), r['thickness'])
+    assert (c > lo - 1e-6).all() and (c < hi + 1e-6).all(), ('CoinDisplay 的架子应该在盒子里面', p.get('label'), c, lo, hi)
 
 # 5) id 不变：把按边配对关掉算一遍，id、名字、mirror（开孔 / 文字按哪一面算）和开着时一样
 names = ('OpenBox', 'CardBox', 'DrillBox', 'ABox', 'Castle', 'TwoPiece', 'BinTray', 'DiceTower', 'StorageShelf')

@@ -475,7 +475,10 @@ def assemble(name: str, box: Any, parts: list[dict], joints: bool = True) -> dic
 
 # 按边配对摆出来能通过检查、但人工看过结果不对的生成器（继续平铺显示）。
 #   TriangleLamp：三棱柱，相邻两面夹角 60°，现在的配合规则只有直角
-JOINT_DENY = {"TriangleLamp"}
+#   2026-12-19 对照 boxes.py 的成品照片看过不对的：
+#   UnevenHeightBox：一个斜顶盒子被拆成了两半；StackableBin：只拼出不成形的一小部分；Rotary：只拼出几段零散的条
+#   PizzaShovel：只拼上 4 块，立着放，看不出是什么
+JOINT_DENY = {"TriangleLamp", "UnevenHeightBox", "StackableBin", "Rotary", "PizzaShovel"}
 
 
 def _is_placed(p: dict) -> bool:

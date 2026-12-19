@@ -9,7 +9,7 @@
 - 当前版本：v0.5.1（见 `CHANGELOG.md`）
 - 用户 2026-11-08 确认本清单，按顺序做，全部完成后通知用户
 - **当前在做：D 线「按卡榫边自动装配」**（用户 2026-12-19 真机测试后确认立项，见任务清单最后一节）。C 线已全部完成。
-- 最近一次运行：2026-12-19（手动，对话里推进 D 线）。用户同意在云端从 GitHub 源码编译 GEOS 3.13.1 + shapely 2.1.2（PyPI 被会话网络设置拦截），云端环境是 Python 3.13，不是项目锁定的 3.10。完成 D1 普查表、D2 记录卡榫边、D3 按边配对、D4 求解和验收（见任务清单）：能自动拼装的模型 36 → 85 个，全部板都拼上的 7 → 35 个。测试：后端 18 个（新增 test_assembly_survey、test_joint_record、test_joint_assembly）、前端单元 4 个、端到端 61 个（新增 asm1）全部通过。**未验证**：① 拼出来的样子有没有和实物一致——只验了零穿透和连通，渲染图我看过一遍，没有逐个和上游照片核对，需要你看（「需要你提供 / 核对」）；② Mac 上（Python 3.10）没跑过这些测试；③ 真机反馈的「3D 编辑器板件数量对不上」仍未复现（「发现的问题」#3）。同一天早些时候：记录两条真机反馈、立项 D 线。
+- 最近一次运行：2026-12-19（手动，对话里推进 D 线）。用户同意在云端从 GitHub 源码编译 GEOS 3.13.1 + shapely 2.1.2（PyPI 被会话网络设置拦截），云端环境是 Python 3.13，不是项目锁定的 3.10。完成 D1 普查表、D2 记录卡榫边、D3 按边配对、D4 求解和验收（见任务清单）：能自动拼装的模型 36 → 85 个，全部板都拼上的 7 → 35 个。测试：后端 18 个（新增 test_assembly_survey、test_joint_record、test_joint_assembly）、前端单元 4 个、端到端 61 个（新增 asm1）全部通过。之后按用户要求对照 boxes.py 成品照片核对了一遍（D4b，`docs/assembly-photo-review.md`）：一致 62 个、朝向不对 14 个、没有照片 5 个、关掉 4 个；现在能拼 81 个，全部板都拼上 36 个。**未验证**：① 照片比对是看缩略图做的，朝向不对的 14 个没修，没有照片的 5 个没法核对；② Mac 上（Python 3.10）没跑过这些测试；③ 真机反馈的「3D 编辑器板件数量对不上」仍未复现（「发现的问题」#3）。同一天早些时候：记录两条真机反馈、立项 D 线。
 - 最近一次运行：2026-12-18（定时，北京时间）。任务清单（C 线、用户反馈、全面检查三节）以及存档的 A 线、B 线仍没有未打勾的任务，按规则没有改代码、没有跑测试（云端依赖能否装上本次未验证）。自动推送正常：上次提交 8d5b5ec 已在 GitHub（Mac 上 `git status` 与 seedlaser/main 一致）。工作区干净（没有你未提交的改动）。「待你决定」里的「下一条线做什么」和 `docs/audit-2026-11-12.md` 的 29 项仍等你决定；仍建议先暂停这个定时任务，加了新清单再开。
 - 上一次运行：2026-11-13 ~ 12-17（定时，其中 12-09 ~ 12-12 没有提交记录）。每次都没有未打勾的任务，没有改代码；12-17 云端 `uv sync` 失败（PyPI 域名解析不到）；11-16 确认自动推送在工作，11-17 清理了残留的 `.git/HEAD.lock`。`.git/` 里攒了一些历次改名留下的 0 字节空锁文件（`stale-*`、`claude-stale-*.bak`）和 `claude-sync-2026-11-14.bundle`、空文件夹 `claude-sync-emptydir`，不影响仓库，可以手动删掉（定时会话没有删除权限）。
 - 更早一次运行：2026-11-12 晚（用户发来安装自动推送失败的截图「Bootstrap failed: 5」）。修了安装脚本（见「发现的问题」#2），新增 `tests/py/test_setup_autopush.py`。测试：test_setup_autopush、test_autopush、test_css、test_dxfout、test_library 和前端单元 4 个通过；**其余后端测试和端到端测试没跑（未验证）**——云端这次连不上 PyPI，`uv sync` 装不上依赖；这次只改了安装脚本，应用代码没动，也没有别的测试或代码用到它。
@@ -148,6 +148,11 @@
   - **结果**（`docs/assembly-survey.md`）：能拼 36 → **85** 个，全部验收通过；全部板都拼上 7 → **35** 个。按分类：直角指接 33 个里能拼 21（全部拼上 11）；直角 + 隔板 / 插孔 13 个里能拼 12（全部拼上 10）；非直角或异形 71 个里能拼 46（全部拼上 14）；弯板 18 个里有 6 个把不带活铰链的那几块拼上了。最慢的模型不到 2 秒（云端）。
   - **证据**：`tests/py/test_joint_assembly.py`（配方模型结果不变；TwoPiece 拼成两组 10 块；CompartmentBox / WallTypeTray / SmallPartsTray2 / StorageShelf / DrillBox 隔板全部对上、零穿透；圆角盒子等保持平铺；id / 名字 / mirror 不变；两次结果相同）；`tests/py/test_assembly_survey.py`（能拼 ≥ 82、全部拼上 ≥ 33，只增不减）；`tests/e2e/asm1.py`（真实界面：TwoPiece / CompartmentBox / RoundedBox 的 3D 视图正常、零穿透、不报错）。全部测试通过：后端 18 个、前端单元 4 个、端到端 61 个。
   - **没有验证的（重要）**：「验收通过」只说明不穿透、连得上，**不等于和实物摆得一样**。我把 80 个模型渲染成图看了一遍：大部分像一个正常的盒子 / 架子，有把握的是 5 个配方模型（和配方逐块对上）；其余没有和上游照片逐个核对。看着可疑的：HalfBox、BookHolder、PizzaShovel、Rotary、StackableBin、WallStackableBin（形状怪或只拼了一小部分）。已知的不足：① 摆正的朝向有时是躺着的（DisplayShelf、DividerTray、SlidingDrawer 的外壳）；② 原来由试验算法命名的板（「前板」「顶板」等）名字没变，位置可能已经不是那个面；③ 正方体这类很多边一样长的模型，有可能摆成「不穿透但不是原设计」的样子；④ 数字是云端量的（Python 3.13 + 源码编译的 shapely 2.1.2），Mac 上（Python 3.10）没跑过。看过不对的模型加进 `model3d.JOINT_DENY` 就恢复平铺（现在里面有 TriangleLamp：60° 夹角）。
+- [x] **D4b 对照 boxes.py 成品照片核对（2026-12-19，用户要求「全部帮我测试，上 boxes.py 网址核对」）**：把 85 个能拼的模型渲染成图，和上游仓库里每个模型的成品照片（`static/samples/`，就是网站模型页面上那张）并排比对，结果记在 `docs/assembly-photo-review.md`。
+  - **结论**：和照片一致 62 个（其中 33 个只拼了一部分板）；结构对但摆的朝向不对 14 个；上游没有照片没法核对 5 个；看过不对、已关掉自动装配的 4 个（UnevenHeightBox、StackableBin、Rotary、PizzaShovel，加上之前的 TriangleLamp 共 5 个在 `model3d.JOINT_DENY`）。现在能拼 81 个，全部板都拼上 36 个。
+  - **核对中发现并修掉的**：① CoinDisplay 托币的架子贴在盒子外面 → 并列的摆法里优先选离已摆好的板近的（装在里面）；② 很多模型躺着或倒着放（Castle、NotesHolder、CardHolder、BookHolder、DividerTray、MagazineFile、Hook、BinTray、BirdHouse）→ 摆正的规则改成：坐标轴对到和最多板对齐的那块板、立着的板按图纸方向朝上、塔 / 管子立起来、按生成器给板起的名字（bottom / top / left / right…）定上下。
+  - **证据**：`tests/py/test_joint_assembly.py` 第 4b 段（Castle 的塔立着、BinTray 标了 bottom 的板在最下面、CoinDisplay 的架子在盒子里面；改之前失败）；全部测试通过：后端 18 个、前端单元 4 个、端到端 61 个。
+  - **没有验证的**：比对是我看缩略图做的，不是逐块量的；照片里实物的参数和默认参数不一定一样；朝向不对的 14 个还没修；没有照片的 5 个没法核对；Mac 上没跑过测试。
 - [ ] **D5 第一阶段验收：直角指接的盒子和托盘（含隔板、插孔）全部能拼**。范围是普查表里「直角指接」33 个 + 「直角 + 隔板 / 插孔」13 个 = 46 个（现在全部板都拼上的只有 7 个）；其中没有可拼内容的（BurnTest 等板件数为 0 或只有一两块的）单独列出原因。更新 `docs/assembly-survey.md` 和 `CHANGELOG.md`。
   - **进度（2026-12-19）**：46 个里全部板都拼上的 21 个（原来 7 个），部分拼上 12 个，还是平铺的 13 个。平铺的：BurnTest（没有板件）、HobbyCase、JointPanel、KeyHolder、LBeam、SBCMicroRack、SevenSegmentClock、TrayInsert、WallEdges、WallWrenchHolder、WineRack、ZBeam、AirPurifier。部分的：CardBox 8/14、Castle 4/6、CoinDisplay 10/11、DiceBox 11/12、EuroRackSkiff 5/7、GridfinityBase 5/6、GridfinityDrillBox 7/11、Matrix 7/10、PaintStorage 4/6、SideHingeBox 9/11、CompartmentBox 9/13、Dispenser 4/8。原因还没逐个查（未验证）：估计是用了没记录的边类型（槽口 / 堆叠边 / 铰链边 / 直接画的孔）、只靠一条边连着的板（盖子、把手）、只有两块板的模型。
 - [ ] **D6 第二阶段：非直角**（多边形盒、斜面）：从生成器读出相邻板的夹角，配合规则加上任意角度。
@@ -178,7 +183,7 @@
 
 ## 需要你提供 / 核对
 
-- **看一遍自动装配的结果（D4）**：重启软件 → 快速建模 → 随便点几个盒子 → 「3D 模型」。重点看你课上常用的模型和上面列的可疑的几个（HalfBox、BookHolder、PizzaShovel、Rotary、StackableBin、WallStackableBin）。摆得不对的把模型名字告诉我，我加进否决名单（恢复平铺）或者修算法。对话里发过 4 张总览图（每张 20 个模型）。
+- **抽查自动装配的结果（D4 / D4b）**：我已经对照 boxes.py 的成品照片看过一遍（`docs/assembly-photo-review.md`）。你上课常用的模型请自己再看一眼：重启软件 → 快速建模 → 选模型 → 「3D 模型」。摆得不对的把模型名字告诉我。朝向躺着的 14 个（DisplayShelf、DiscRack 等）是已知问题。
 - **在 Mac 上跑一次后端测试**（可选）：终端里 `cd ~/Desktop/Project/SeedBoxes && for t in tests/py/test_*.py; do uv run python $t | tail -1; done`，把输出发我——云端用的 Python 和 shapely 版本和 Mac 不一样，想确认数字一致。
 - **云端装依赖（阻塞 D 线）**：在 claude.ai 的网络设置里放行 `pypi.org`、`files.pythonhosted.org`、`releases.astral.sh`（装 Python 3.10 和 shapely 等依赖）；或者明确同意「从 GitHub 拉 GEOS / shapely 源码在云端编译」这个替代办法（2026-12-19 被自动模式拦下）。两样都没有时，模型一个也跑不起来，测试跑不了，不能提交代码。
 - 真机确认（2026-11-10 的两项修复，重启软件后）：① 新建设计 → 画板是空的，引导出现，点「跳过」；② 完全退出软件再打开，新建设计 → 引导不再出现；③「帮助 → 新手引导」还能打开。不对的话把 `~/.seedlaser/prefs.json` 的内容发我。

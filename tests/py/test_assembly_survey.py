@@ -4,7 +4,10 @@
 基线：
   2026-12-19 改算法之前：模型库 163 个，能拼 36 个（5 个配方 + 31 个试验算法），其中只有 7 个把全部板都拼上了。
   2026-12-19 加上按边配对（D2 ~ D4）之后，云端实测：能拼 85 个，全部验收通过，35 个把全部板都拼上。
-下面的下限比实测略低一点（换一台电脑 / 换 shapely 版本，个别模型可能差一两块板）；以后改装配算法，这三个数只能涨，不能跌。"""
+  2026-12-19 对照 boxes.py 成品照片看过一遍之后，关掉 4 个摆得不对的（UnevenHeightBox、StackableBin、Rotary、PizzaShovel），
+  并改了并列摆法的取舍和摆正朝向的规则：能拼 81 个，全部验收通过，36 个把全部板都拼上。
+下面的下限比实测略低一点（换一台电脑 / 换 shapely 版本，个别模型可能差一两块板）；以后改装配算法，这三个数只能涨，不能跌
+（看过实物 / 照片确认摆错的模型加进 model3d.JOINT_DENY 时除外，要在这里写明）。"""
 import os
 import sys
 
@@ -13,7 +16,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'scripts'))
 import assembly_survey as survey  # noqa: E402
 
-BASE_ASSEMBLED, BASE_OK, BASE_FULL = 82, 82, 33
+BASE_ASSEMBLED, BASE_OK, BASE_FULL = 78, 78, 34
 
 rows = survey.survey()
 s = survey.summary(rows)
