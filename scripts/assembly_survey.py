@@ -130,7 +130,8 @@ def survey_one(api: backend.Api, name: str) -> dict:
     if r.get('assembled'):
         base = '试验算法' if r.get('auto') else '配方'
         if r.get('joint'):
-            base = '按边配对' if r['joint'] == 'full' else base + ' + 按边配对'
+            base = '自动' if r['joint'] == 'full' else base + ' + 自动'
+            row.update(fit=r['joint_fit'], open=r['joint_open'], alts=len(r.get('alts') or []), known=bool(r.get('joint_known')))
         row['how'] = base
         row.update(verify(r['parts'], float(r['thickness']), int(r.get('joint_groups') or 1)))
     row['ok'] = bool(r.get('assembled')) and row['collide'] == 0 and row['connected']
@@ -168,8 +169,9 @@ def render_md(rows: list[dict]) -> str:
     out = ['# 快速建模自动装配普查', '',
            '> 本文件由 `scripts/assembly_survey.py --write` 生成，不要手改。每个模型用默认参数生成一次。',
            '> 「能拼」= 软件给出了 3D 装配位置；「验收通过」= 摆好的板零穿透并且连通（一个模型拼成几组时，比如盒身 + 盒盖，每组各自连通）；「全部板都拼上」= 验收通过且没有剩下平放在旁边的板。',
-           '> 「怎么拼」：配方 = 手写的摆法；试验算法 = 按长宽高往 6 个面上试；按边配对 = 按记录下来的指接卡榫（凸齿边 ↔ 凹齿边 / 插孔）配对后摆放（D 线）。',
-           '> **「验收通过」只说明不穿透、连得上，不等于摆得和实物一样**——按边配对的结果还没有逐个和实物 / 上游照片核对过，见 docs/GOAL.md。',
+           '> 「怎么拼」：配方 = 手写的摆法；自动 = `assembler.py` 只看轮廓自己认卡榫、自己摸索（D 线）；试验算法 = 按长宽高往 6 个面上试（通用算法拼不出来时才用）。',
+           '> 「卡榫接上」= 装上的板自己的卡榫有多少接上了；「其它拼法」= 光看卡榫还有几种一样卡得上；「尺寸对照」= 换 5 种尺寸拼出来的配法一致，这次是按那套配法拼的。',
+           '> **这张表只说明「能咬合」（不穿透、连得上、卡榫接得上），不说明「拼对」（和实物一样）**。拼对要对照成品照片看，结果在 `docs/assembly-photo-review.md`。',
            '> 分类按生成器用到的画法推断（活铰链 → 弯板；多边形 / 梯形等画法或非矩形板 → 非直角或异形；没有任何卡榫边 → 平面件），用来排优先级。', '',
            '## 汇总', '',
            '| 分类 | 模型数 | 能拼 | 验收通过 | 全部板都拼上 |', '|---|---:|---:|---:|---:|']
@@ -180,7 +182,8 @@ def render_md(rows: list[dict]) -> str:
     t = s['total']
     out.append(f"| **合计** | **{t['total']}** | **{t['assembled']}** | **{t['ok']}** | **{t['full']}** |")
     out += ['', '## 每个模型', '',
-            '| 模型 | 分组 | 分类 | 板件数 | 现在怎么拼 | 拼上的板 | 穿透对数 | 连通 | 结论 |', '|---|---|---|---:|---|---:|---:|---|---|']
+            '| 模型 | 分组 | 分类 | 板件数 | 现在怎么拼 | 拼上的板 | 卡榫接上 | 其它拼法 | 尺寸对照 | 穿透对数 | 连通 | 结论 |',
+            '|---|---|---|---:|---|---:|---:|---:|---|---:|---|---|']
     for r in sorted(rows, key=lambda q: (CATEGORIES.index(q['category']), q['name'])):
         if r['category'] == '默认参数生成不了':
             verdict = r['error']
@@ -193,8 +196,9 @@ def render_md(rows: list[dict]) -> str:
         else:
             verdict = '⚠ 拼了但验收不过'
         conn = '—' if r['how'] == '不能' else ('是' if r['connected'] else '否')
+        fit, alts, known = (f"{r['fit']:.0%}", r['alts'] or '—', '是' if r['known'] else '—') if 'fit' in r else ('—', '—', '—')
         out.append(f"| {r['name']} | {r.get('group', '')} | {r['category']} | {r['parts']} | {r['how']} | "
-                   f"{r['placed'] if r['how'] != '不能' else '—'} | {r['collide'] if r['how'] != '不能' else '—'} | {conn} | {verdict} |")
+                   f"{r['placed'] if r['how'] != '不能' else '—'} | {fit} | {alts} | {known} | {r['collide'] if r['how'] != '不能' else '—'} | {conn} | {verdict} |")
     return '\n'.join(out) + '\n'
 
 

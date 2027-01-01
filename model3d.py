@@ -39,6 +39,7 @@ class PartInfo:
     label: str = ""
     seq: int = 0                   # 绘制顺序
     edge_objs: list = field(default_factory=list)
+    split: int = 0                 # 一次画了好几块板、拆出来的第几块（2 起）；0 = 没拆或者是第一块
 
 
 _EDGE_HOOKS_INSTALLED = False
@@ -82,6 +83,7 @@ class Recorder:
         self.box = box
         self.infos: list[PartInfo] = []
         self._pending: list[dict] = []
+        self.labels: dict[int, str] = {}            # 没经过 move() 的零件，从别处认回来的名字
         self.joint_events: list[dict] = []
         _install_edge_hooks()
         box._seed_recorder = self
@@ -194,6 +196,88 @@ class Recorder:
                 found = info
         return found
 
+    def _regroup(self) -> None:
+        """按「激光切下来是哪块板」重新分组：一条线落在哪块板里，就归哪块板。
+
+        boxes 的 Part 是按画的先后分的，和板不总是一一对应：
+          - 一次 move 里画好几块板（三角板 num=2、几段侧壁排在一起）→ 拆成各自的零件，清单和 3D 里才不会少板；
+          - 画侧板中途又画了别的板（StackableBin 的侧板）→ 侧板的插孔留在了另一个零件里，还给侧板。
+        只改分组，不改任何线条和位置。拆出来的零件排在最后，原有零件的序号（板件 id 由它来）不变。
+        孔洞图案类的生成器画的是孔，不是板，不动。"""
+        box = self.box
+        if getattr(type(box), "ui_group", "") == "Holes":
+            return
+        from boxes.drawing import Part, Path
+        t = float(getattr(box, "thickness", 3) or 3)
+        every = []                                     # 每个零件：(序号, 零件, 它的记录, 线段, 板)
+        for idx, part in enumerate(box.surface.parts):
+            if not part.pathes:
+                continue
+            base = self.info_for(part)
+            inv = ~base.matrix if base else Affine.identity()       # 和 extract 一样换到名义坐标里比大小：一样大的几块板，原来认哪块现在还认哪块
+            subs = []                                  # [原来的 path, 这一小段的命令, 折线点, 是不是闭合的切割线]
+            for path in part.pathes:
+                rgb = tuple(float(c) for c in path.params.get("rgb", (0, 0, 0)))
+                cut = not _close_rgb(rgb, _ANNOTATION_RGB) and not any(_close_rgb(rgb, e) for e in _ETCH_RGBS)
+                seg: list[list] = []
+                for c in path.path:
+                    if c[0] in "MT" or not seg:
+                        seg.append([])
+                    seg[-1].append(c)
+                for cmds in seg:
+                    pts = (_path_to_polylines(cmds) or [[(c[1], c[2]) for c in cmds]])[0]
+                    subs.append([path, cmds, pts, cut and _is_closed(pts)])
+            loops = sorted((q for q in subs if q[3]), key=lambda q: -abs(_area([inv * p for p in q[2][:-1]])))
+            plates: list[list] = []                    # [轮廓, 外框, 命令]
+            for _path, cmds, pts, _c in loops:
+                b = _bbox(pts)
+                if any(o[1][0] - 0.05 <= b[0] and o[1][1] - 0.05 <= b[1] and b[2] <= o[1][2] + 0.05 and b[3] <= o[1][3] + 0.05
+                       and (_inside(pts[0], o[0]) or max(abs(x - y) for x, y in zip(b, o[1])) < 0.05) for o in plates):
+                    continue                           # 在别的板里面（孔），或者同一个轮廓又画了一遍
+                if abs(_area(pts[:-1])) < 12 * t * t or min(b[2] - b[0], b[3] - b[1]) < 2.2 * t:
+                    continue                           # 插孔之类的小东西，不是板
+                if any(b[0] < o[1][2] and o[1][0] < b[2] and b[1] < o[1][3] and o[1][1] < b[3]
+                       and (any(_inside(q, o[0]) for q in pts) or any(_inside(q, pts[:-1]) for q in o[0])) for o in plates):
+                    continue                           # 和别的板压在一起：是切到板边上的大孔，不是另一块板
+                plates.append([pts[:-1], b, cmds])
+            every.append((idx, part, base, subs, plates))
+
+        def home(plates, pts):
+            x, y = sum(q[0] for q in pts) / len(pts), sum(q[1] for q in pts) / len(pts)
+            return next((k for k, q in enumerate(plates) if q[1][0] <= x <= q[1][2] and q[1][1] <= y <= q[1][3] and _inside((x, y), q[0])), None)
+        put: dict[tuple, list] = {}                    # (第几个零件, 第几块板) → [(原来的 path, 命令)]
+        moved = set()
+        for n, (_idx, _part, _base, subs, plates) in enumerate(every):
+            for path, cmds, pts, _c in subs:
+                k = next((k for k, q in enumerate(plates) if q[2] is cmds), None)
+                if k is None:
+                    k = home(plates, pts)
+                to = (n, k or 0)
+                if k is None and path.path[0][0] != "T":
+                    for m, e in enumerate(every):
+                        j = home(e[4], pts) if m != n else None
+                        if j is not None:
+                            to = (m, j)
+                            moved |= {n, m}
+                            if not plates and _base is not None and _base.label and not (e[2] and e[2].label):
+                                self.labels[id(e[1])] = _base.label       # 板的名字也跟着插孔一起还回去
+                            break
+                old = put.setdefault(to, [])
+                if old and old[-1][0] is path:
+                    old[-1][1].extend(cmds)
+                else:
+                    old.append((path, list(cmds)))
+        for n, (idx, part, base, _subs, plates) in enumerate(every):
+            if len(plates) < 2 and n not in moved:
+                continue
+            part.pathes = [Path(cmds, dict(path.params)) for path, cmds in put.get((n, 0), [])]
+            for k in range(1, len(plates)):
+                new = Part("part")
+                new.pathes = [Path(cmds, dict(path.params)) for path, cmds in put[(n, k)]]
+                box.surface.parts.append(new)
+                self.infos.append(PartInfo(part=new, kind="other", matrix=base.matrix if base else Affine.identity(), width=0.0, height=0.0,
+                                           label=base.label if base else "", seq=base.seq if base else 1000 + idx, split=k + 1))
+
     def extract(self) -> list[dict]:
         """返回每个有内容零件的几何（名义坐标系）."""
         box = self.box
@@ -201,6 +285,10 @@ class Recorder:
             box.ctx.stroke()
         except Exception:
             pass
+        try:
+            self._regroup()
+        except Exception:
+            pass                       # 分不出来就照旧：每个零件只认最大的那块
         out = []
         for idx, part in enumerate(box.surface.parts):
             if not part.pathes:
@@ -212,9 +300,9 @@ class Recorder:
                              for path in part.pathes for c in path.path)
                 info = PartInfo(part=part, kind="other", matrix=Affine.identity(),
                                 width=0.0, height=0.0, seq=1000 + idx,
-                                label="校准尺" if is_ref else "")
+                                label="校准尺" if is_ref else self.labels.get(id(part), ""))
             inv = ~info.matrix
-            loops_cut, loops_etch, open_lines = [], [], []
+            loops_cut, loops_etch, open_lines, loose = [], [], [], []
             for path in part.pathes:
                 rgb = tuple(float(c) for c in path.params.get("rgb", (0, 0, 0)))
                 if _close_rgb(rgb, _ANNOTATION_RGB):
@@ -224,9 +312,12 @@ class Recorder:
                     pts = [inv * p for p in poly]
                     if len(pts) < 2:
                         continue
-                    closed = len(pts) > 2 and _dist(pts[0], pts[-1]) < 0.05
+                    closed = _is_closed(pts)
                     if closed:
+                        gap = _dist(pts[0], pts[-1])
                         pts = pts[:-1]
+                        if gap >= 0.05:
+                            loose.append(pts)
                         (loops_etch if etch else loops_cut).append(pts)
                     else:
                         open_lines.append(pts)
@@ -235,13 +326,14 @@ class Recorder:
             # 最大面积的闭合轮廓为外轮廓，其余为孔
             loops_cut.sort(key=lambda l: abs(_area(l)), reverse=True)
             outer = loops_cut[0]
+            late = any(outer is l for l in loose)
             holes = _merge_holes([l for l in loops_cut[1:] if _inside(l[0], outer)])
             extra = [l for l in loops_cut[1:] if not _inside(l[0], outer)]
             bb = _bbox(outer)
             w = info.width or (bb[2] - bb[0])
             h = info.height or (bb[3] - bb[1])
             out.append({
-                "index": idx, "seq": info.seq, "kind": info.kind,
+                "index": idx, "seq": info.seq, "split": info.split, "late": late, "kind": info.kind,
                 "w": round(w, 4), "h": round(h, 4),
                 "edges": info.edges, "label": info.label,
                 "outer": _round_pts(_ccw(outer)),
@@ -300,6 +392,14 @@ def _close_rgb(a, b) -> bool:
 
 def _dist(a, b) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def _is_closed(pts) -> bool:
+    """首尾接上了的线。整块板的轮廓差 0.1 mm 也算接上（DinRailBox 的侧板差 0.11）；短线（切缝）必须真的接上。"""
+    if len(pts) < 3:
+        return False
+    d = _dist(pts[0], pts[-1])
+    return d < 0.05 or (d < 0.15 and sum(_dist(a, b) for a, b in zip(pts, pts[1:])) > 100)
 
 
 def _path_to_polylines(cmds) -> list[list[tuple[float, float]]]:
@@ -455,9 +555,9 @@ def _close(a: float, b: float, tol: float = 0.01) -> bool:
 def assemble(name: str, box: Any, parts: list[dict], joints: bool = True) -> dict:
     """给每块零件分配 id / 中文名 / 3D 矩阵。修改 parts 原地，返回汇总信息.
 
-    顺序：手写配方 → 试验算法（auto_assemble）→ 按卡榫边配对（assembly.solve）。
-    前两步摆好的板保持原来的 id 和位置（已保存项目里的开孔 / 文字按 id 存），按边配对只把剩下的板接上去；
-    前两步都摆不出来时，按边配对从头摆。joints=False：只要 id / 名字 / mirror（导出时用），不算按边配对。
+    顺序：5 个手写配方 → 通用自动装配（assembler.solve：自己认卡榫、自己摸索怎么拼）→ 试验算法（auto_assemble）兜底。
+    配方摆好的板位置不动，通用装配只把剩下的接上去。板的 id、名字、mirror 一直按老流程给（已保存项目里的开孔 / 文字
+    按 id 存），通用装配只改位置。joints=False：只要 id / 名字 / mirror（导出时用），不算通用装配。
     """
     summary = _assemble_base(name, box, parts)
     if not joints or name in JOINT_DENY:
@@ -465,75 +565,139 @@ def assemble(name: str, box: Any, parts: list[dict], joints: bool = True) -> dic
     import copy
     backup = [copy.copy(p) for p in parts]
     try:
-        summary = _attach_by_joints(parts, summary)
+        summary = _attach_by_joints(parts, summary, _pair_table().get(name), name)
     except Exception:
-        for p, q in zip(parts, backup):       # 按边配对出错不能影响原来的结果
+        for p, q in zip(parts, backup):       # 通用装配出错不能影响原来的结果
             p.clear()
             p.update(q)
     return summary
 
 
-# 按边配对摆出来能通过检查、但人工看过结果不对的生成器（继续平铺显示）。
-#   TriangleLamp：三棱柱，相邻两面夹角 60°，现在的配合规则只有直角
-#   2026-12-19 对照 boxes.py 的成品照片看过不对的：
-#   UnevenHeightBox：一个斜顶盒子被拆成了两半；StackableBin：只拼出不成形的一小部分；Rotary：只拼出几段零散的条
-#   PizzaShovel：只拼上 4 块，立着放，看不出是什么
-JOINT_DENY = {"TriangleLamp", "UnevenHeightBox", "StackableBin", "Rotary", "PizzaShovel"}
+# 通用装配能拼出来、但对照成品照片看过结果不对的生成器（继续平铺显示）。2027-01-01 用新算法重新看过一遍：
+#   Arcade、AirPurifier：大半块板没装对地方；CarbonFilter：124 块板只拼出几段散件；Rotary：55 块只拼出几段零散的条
+#   FlexBox5：两块端板要靠弯起来的侧壁隔开，现在直接插在一起；SevenSegmentPattern：是一组孔的图案，不是盒子
+JOINT_DENY = {"Arcade", "AirPurifier", "CarbonFilter", "Rotary", "FlexBox5", "SevenSegmentPattern"}
+
+
+# 「哪边朝上」按形状猜不准的生成器：哪块板、它的图纸哪个方向朝上（x 右 / y 上 / z 图纸面），再加 True = 前后再转半圈。对照成品照片定的
+STAND = {
+    "DrillBox": ("front", "+y"), "DiscRack": ("part-1", "+y"), "PaintStorage": ("part-6", "+z"), "SBCMicroRack": ("part-1", "-x"),
+    "SlantedTray": ("part-4", "+y"), "Console": ("part-1", "+y"), "WallSlottedHolder": ("part-2", "+z"), "PizzaShovel": ("part-1", "-z"),
+    "DisplayShelf": ("part-1", "+y"), "FatBallDispenser": ("part-3", "+z"), "SpicesRack": ("part-7", "+y", True),
+}
+# 几种拼法一样卡得上、但名字已经说明是哪一种的生成器：让这两块板离得最远的那种（Z 形梁的两条边在两侧，拼成 U 形就不对了）
+APART = {"ZBeam": ("part-1", "part-3")}
+
+
+def _stand(name: str, real: list[dict], groups: list[list[int]], poses: dict, t: float) -> dict:
+    """按 STAND 把那一件东西立正，再把几件东西重新从左到右排开。poses：{板下标: 4×4}，返回新的。"""
+    import numpy as np
+    import assembler
+    pid, axis, *turn = STAND[name]
+    k = next((i for i, p in enumerate(real) if p["id"] == pid and i in poses), None)
+    if k is None:
+        return poses
+    out, x = {}, None
+    for g in groups:
+        q = {i: np.asarray(poses[i], float) for i in g if i in poses}
+        if not q:
+            continue
+        R = np.eye(4)
+        if k in q:
+            R[:3, :3] = assembler._turn((1.0 if axis[0] == "+" else -1.0) * q[k][:3, "xyz".index(axis[1])], np.array([0.0, 0.0, 1.0]))
+        pts = np.array([(M @ np.array([u, v, w, 1.0]))[:3] for i, M in q.items() for u, v in real[i]["outer"] for w in (0.0, t)]).T
+        if k in q:
+            c = R[:3, :3] @ pts
+            if np.ptp(c[1]) > np.ptp(c[0]) + 1e-6:               # 长边沿 x，矮的一边朝前
+                R[:3, :3] = np.array([[0.0, 1, 0], [-1, 0, 0], [0, 0, 1]]) @ R[:3, :3]
+            R[:3, :3] = assembler.low_front(R[:3, :3], R[:3, :3] @ pts)[0]
+            if turn:
+                R[:3, :3] = np.diag([-1.0, -1.0, 1.0]) @ R[:3, :3]
+        c = R[:3, :3] @ pts
+        lo, hi = c.min(1), c.max(1)
+        T = np.eye(4)
+        T[:3, 3] = np.array([-t if x is None else x, -t, -t]) - lo
+        x = T[0, 3] + hi[0] + 30.0
+        out.update({i: T @ R @ M for i, M in q.items()})
+    return {**poses, **out}
+
+
+@functools_lru_cache(maxsize=1)
+def _pair_table() -> dict:
+    """Boxes 模型「哪条边配哪条边」的对照表（scripts/assembly_lab/learn_pairs.py 让每个模型换几种尺寸各拼一遍学出来的）."""
+    try:
+        import assembly_pairs
+        return assembly_pairs.MODELS
+    except Exception:
+        return {}
 
 
 def _is_placed(p: dict) -> bool:
-    return bool(p.get("face") or p.get("joined") or str(p.get("id", "")).startswith("inner"))
+    if p.get("joined") is not None:
+        return bool(p["joined"])
+    return bool(p.get("face") or str(p.get("id", "")).startswith("inner"))
 
 
-def _attach_by_joints(parts: list[dict], summary: dict) -> dict:
+_SOLVED: dict[str, dict | None] = {}          # 轮廓没变就不重复拼（只改名字、开孔时）
+
+
+def _solve_cached(real: list[dict], t: float, hint: dict | None, seeds: dict | None, strict: float = 0.0, wide: int = 0) -> dict | None:
+    import hashlib
     import numpy as np
-    import assembly
+    import assembler
+    h = hashlib.sha1(repr((t, bool(hint), strict, wide, sorted(seeds or {}))).encode())
+    for p in real:
+        for r in [p["outer"], *(p.get("holes") or [])]:
+            h.update(np.asarray(r, float).round(3).tobytes() + b"|")
+        h.update(repr((p.get("label"), assembler.is_flex(p))).encode())
+    for m in (seeds or {}).values():
+        h.update(np.asarray(m, float).round(4).tobytes())
+    k = h.hexdigest()
+    if k not in _SOLVED:
+        if len(_SOLVED) >= 24:
+            _SOLVED.pop(next(iter(_SOLVED)))
+        _SOLVED[k] = assembler.solve(real, t, hint=hint, seeds=seeds, strict=strict, wide=wide)
+    return _SOLVED[k]
+
+
+def _attach_by_joints(parts: list[dict], summary: dict, hint: dict | None = None, name: str = "") -> dict:
+    import numpy as np
     t = float(summary["thickness"])
     real = [p for p in parts if p.get("label") != "校准尺" and p.get("id") != "reference"]
-    seeds = {i: _np_matrix(p["matrix"]) for i, p in enumerate(real) if _is_placed(p)}
+    recipe = bool(summary.get("assembled")) and not summary.get("auto")
+    seeds = {i: _np_matrix(p["matrix"]) for i, p in enumerate(real) if _is_placed(p)} if recipe else {}
+    if recipe and len(seeds) == len(real):
+        return summary                          # 配方已经把板全部摆好
     mirrors = {id(p): p.get("mirror", False) for p in parts}
-    res = None
-    if seeds and summary.get("auto"):
-        # 试验算法摆出来的只是「不穿透」，不一定对；按边配对从头摆能摆上同样多或更多的板时，用按边配对的
-        # （板的 id 和名字不变，已保存项目里按 id 存的开孔 / 文字还在）
-        res = assembly.solve(real, t, _Solid, None)
-        if res is not None and len(res["placed"]) >= len(seeds):
-            for p in real:
-                p["face"] = None
-            seeds = {}
-        else:
-            res = None
-    if res is None:
-        res = assembly.solve(real, t, _Solid, seeds or None)
-    if res is None:
+    res = _solve_cached(real, t, hint, seeds or None, strict=0.51)     # 生成器的板是整套的：自己的卡榫有一半以上没接上的板不算装好，留在台面上
+    if res is None or (recipe and not set(res["poses"]) - set(seeds)):
         return summary
-    for i in res["new"] if seeds else res["placed"]:
-        p, M = real[i], res["placed"][i]
-        # 只改位置；mirror（开孔 / 文字按「从外面看」还是按图纸方向）保持原样，已保存项目导出的图不变
-        p.update(joined=True, matrix=[float(x) for x in M.T.ravel()])
+    if name in APART and not seeds and res["alts"]:
+        two = [i for i, p in enumerate(real) if p["id"] in APART[name]]
+        mid = {i: [(a + b) / 2 for a, b in zip(real[i]["bbox"][:2], real[i]["bbox"][2:])] + [t / 2, 1.0] for i in two}
+        far = lambda q: float(np.linalg.norm(q[two[0]] @ mid[two[0]] - q[two[1]] @ mid[two[1]]))       # noqa: E731
+        every = [res["poses"], *res["alts"]]
+        every.sort(key=far, reverse=True)
+        res = {**res, "poses": every[0], "alts": every[1:]}
+    if name in STAND and not seeds:
+        res = {**res, "poses": _stand(name, real, res["groups"], res["poses"], t), "alts": [_stand(name, real, res["groups"], a, t) for a in res["alts"]]}
+    for i, p in enumerate(real):
+        if i in seeds:
+            continue
+        p["joined"] = i in res["poses"]
+        if p["joined"]:
+            # 只改位置；mirror（开孔 / 文字按「从外面看」还是按图纸方向）保持原样，已保存项目导出的图不变
+            p.update(face=None, matrix=[float(x) for x in np.asarray(res["poses"][i]).T.ravel()])
     placed = [p for p in real if _is_placed(p)]
+    if len(placed) == 2 and len(real) >= 5 and not seeds:
+        raise ValueError("一大堆板只拼上两块，看不出是什么，不如都平放着")
     floating = [p for p in parts if not _is_placed(p)]
-    # 最后再整体验一遍：零穿透，按接触关系连成的块数不超过组数；不过就放弃按边配对的结果
+    # 换一套独立的办法（取样点）再整体验一遍：零穿透；不过就放弃
     rep = pose_report(real, t, {}, [p["id"] for p in placed])
     for p in real:
         p.pop("_solid", None)
     if any(v["collide"] for v in rep.values()):
-        raise ValueError("按边配对的结果有穿透")
-    seen: set[str] = set()
-    comps = 0
-    for p in placed:
-        if p["id"] in seen:
-            continue
-        comps += 1
-        stack = [p["id"]]
-        seen.add(p["id"])
-        while stack:
-            for nb in rep[stack.pop()]["touch"]:
-                if nb not in seen:
-                    seen.add(nb)
-                    stack.append(nb)
-    if comps > res["groups"]:
-        raise ValueError("按边配对的结果没有连成一体")
+        raise ValueError("通用装配的结果有穿透")
     # 包围范围：所有摆好的板的外轮廓角点
     lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
     for p in placed:
@@ -552,16 +716,117 @@ def _attach_by_joints(parts: list[dict], summary: dict) -> dict:
                    dims=[float(hi[0] - lo[0] - 2 * t), float(hi[1] - lo[1] - 2 * t), float(hi[2] - lo[2] - 2 * t)])
     out.update(bounds=[float(x) for x in (*lo, *hi)], placed=len(placed),
                floating=len([p for p in floating if p.get("id") != "reference"]),
-               joint="attach" if seeds else "full", joint_pairs=len(res["pairs"]),
-               joint_groups=res["groups"])
+               joint="attach" if seeds else "full", joint_pairs=res["links"], joint_groups=len(res["groups"]),
+               # 「能咬合」和「拼对」分开说：没接上的卡榫条数、卡榫接上的比例；还有几种拼法一样卡得上；是不是多种尺寸对照过的
+               joint_open=res["open"], joint_fit=res["explained"], joint_known=res["hinted"],
+               alts=[{real[i]["id"]: [round(float(x), 4) for x in np.asarray(M).T.ravel()] for i, M in a.items()} for a in res["alts"]])
+    if not seeds:
+        _name_by_place([[real[i] for i in g] for g in res["groups"]], t)
     _layout_flat(floating, start_x=float(hi[0]) + 30, z=float(lo[2]) - 0.5, prefix="extra", grid=True)
     for p in parts:
         p["mirror"] = mirrors[id(p)]
     return out
 
 
+def _name_by_place(groups: list[list[dict]], t: float) -> None:
+    """没有自己名字的板（「板件 3」、老算法按尺寸猜的「前板」、没翻译的英文名），按现在拼好的位置起名，装配顺序里才说得清是哪块。"""
+    import numpy as np
+    auto = set(FACE_NAMES.values())
+    for n, g in enumerate(groups):
+        mid, nz = {}, {}
+        for p in g:
+            M = _np_matrix(p["matrix"])
+            x0, y0, x1, y1 = p["bbox"]
+            mid[p["id"]] = (M @ np.array([(x0 + x1) / 2, (y0 + y1) / 2, t / 2, 1.0]))[:3]
+            nz[p["id"]] = M[:3, 2]
+        C = np.array(list(mid.values()))
+        lo, hi = C.min(0), C.max(0)
+        used: dict[str, int] = {}
+        for p in sorted(g, key=lambda p: tuple(np.round(mid[p["id"]][[2, 1, 0]], 1))):
+            name = str(p["name"])
+            if (p.get("label") or "").strip() and name not in auto and any("一" <= c <= "鿿" for c in name):
+                continue                                        # 生成器给了名字、也有中文：不动
+            k = int(np.abs(nz[p["id"]]).argmax())
+            c = mid[p["id"]][k]
+            if abs(nz[p["id"]][k]) < 0.98:
+                w = "斜板"
+            elif c < lo[k] + 1.5 * t and lo[k] + 3 * t < hi[k]:
+                w = ("左侧板", "前板", "底板")[k]
+            elif c > hi[k] - 1.5 * t and lo[k] + 3 * t < hi[k]:
+                w = ("右侧板", "后板", "顶板")[k]
+            else:
+                w = ("纵隔板", "横隔板", "层板")[k]
+            used[w] = used.get(w, 0) + 1
+            p["name"] = w + (f" {used[w]}" if used[w] > 1 or w in ("斜板", "纵隔板", "横隔板", "层板") else "") + (f"（第 {n + 1} 件）" if n else "")
+
+
+def free_assembly(parts: list[dict], t: float, ids: list[str] | None = None, wide: int = 0) -> dict:
+    """自由设计 / 导入的图纸：给一堆板，自动拼起来（assembler.solve）；拼不了时说清原因和下一步。
+
+    返回 {"poses": {板 id: 16 位列主序矩阵}, "groups": [[id...]...], "open": 没接上的卡榫条数, "fit": 卡榫接上的比例,
+          "alts": [{id: 矩阵}...] 一样卡得上的其它拼法（wide：有照片可以对照，多给几种）, "alt_costs": [各自差多少...], "left": [没拼上的板], "flex": [带活铰链的板],
+          "thickness": {"now", "maybe", "placed"}（图纸像是按别的板厚画的）, "reason": 一块都拼不了时的原因}。
+    """
+    import numpy as np
+    import assembler
+    sel = [p for p in parts if p.get("id") != "reference" and (ids is None or p["id"] in ids)]
+    out: dict[str, Any] = {"poses": {}, "groups": [], "open": 0, "fit": 0.0, "alts": [], "alt_costs": [], "left": [p["id"] for p in sel], "thickness": None, "reason": None,
+                           "flex": [p["id"] for p in sel if assembler.is_flex(p)]}
+    flat = lambda M: [round(float(x), 4) for x in np.asarray(M).T.ravel()]      # noqa: E731
+    # 有弯板的图纸：剩下的平板常常只靠弯板连在一起，硬拼会把顶板和底板直接插成 L 形，所以要求严一点
+    res = _solve_cached(sel, t, None, None, strict=0.51 if out["flex"] else 0.0, wide=wide) if len(sel) >= 2 else None
+    if res is not None and res["explained"] >= (0.2 if len(sel) <= 3 else 0.3):      # 只画了几块、别的还没画时，自己的卡榫本来就有不少空着
+        out.update(poses={sel[i]["id"]: flat(M) for i, M in res["poses"].items()}, groups=[[sel[i]["id"] for i in g] for g in res["groups"]],
+                   open=res["open"], fit=res["explained"], alts=[{sel[i]["id"]: flat(M) for i, M in a.items()} for a in res["alts"]], alt_costs=[round(c, 2) for c in res["alt_costs"]],
+                   left=[p["id"] for i, p in enumerate(sel) if i not in res["poses"]])
+    got = len(out["poses"]) * out["fit"]
+    if got < 0.7 * len(sel) and len(sel) >= 2:
+        # 拼不上或者只拼上一小半：看看图纸是不是按别的板厚画的
+        other = assembler.find_thickness(sel)
+        if other and abs(other[0] - t) > max(0.25, 0.08 * t) and len(other[1]["poses"]) * other[1]["explained"] > 1.3 * got + 1:
+            out["thickness"] = {"now": t, "maybe": round(other[0], 1), "placed": len(other[1]["poses"])}
+    if not out["poses"]:
+        if len(sel) < 2:
+            out["reason"] = "画板上只有一块板，不用拼。可以直接去「③ 加工作业」"
+        elif out["thickness"]:
+            out["reason"] = (f"这套图纸的卡榫像是按 {out['thickness']['maybe']:g} mm 的板画的，现在材料厚度设的是 {t:g} mm。"
+                             f"把左侧「材料厚度」改成 {out['thickness']['maybe']:g}，再点一次自动拼装")
+        elif len(out["flex"]) == len(sel):
+            out["reason"] = "这几块板都带活铰链（密集的平行切缝），要弯起来才能装，自动拼装还不会弯板。可以直接去「③ 加工作业」"
+        elif out["flex"]:
+            out["reason"] = f"有 {len(out['flex'])} 块板带活铰链，要弯起来才能装，自动拼装还不会弯板；其余的板之间没有能对上的卡榫。可以直接去「③ 加工作业」"
+        else:
+            out["reason"] = "这几块板上没找到能互相对上的卡榫（榫头、插孔、半槽）。齿轮、挂牌这类平面件不用拼，可以直接去「③ 加工作业」；想拼起来就用「🛠 手动摆放」"
+    return out
+
+
+def assembly_steps(parts: list[dict], t: float, poses: dict[str, list[float]], ids: list[str] | None = None) -> dict:
+    """装配顺序（assembly_path.plan）：先放哪块、后面每块从哪个方向装进去。没和别的板挨着的板不算在内。"""
+    import assembly_path
+    sel = [p for p in parts if p.get("id") != "reference" and (ids is None or p["id"] in ids)]
+    res = assembly_path.plan(sel, t, {i: _np_matrix(poses.get(p["id"]) or p["matrix"]) for i, p in enumerate(sel)})
+    name = lambda q: "、".join(str(sel[i].get("name") or "板件") for i in q)       # noqa: E731
+    steps = []
+    for s in res["steps"]:
+        if s["dir"] is None:
+            text = f"先放「{name(s['parts'])}」"
+        else:
+            way = assembly_path.direction_name(s["dir"])
+            text = f"「{name(s['parts'])}」{'拼好以后整体' if len(s['parts']) > 1 else ''}{way}装进去"
+        steps.append({"parts": [sel[i]["id"] for i in s["parts"]], "dir": s["dir"], "dist": s["dist"], "text": text, "group": s["group"]})
+    return {"steps": steps, "stuck": [sel[i]["id"] for i in res["stuck"]], "groups": res["groups"]}
+
+
 def _assemble_base(name: str, box: Any, parts: list[dict]) -> dict:
     t = float(box.thickness)
+    late = [p for p in parts if p.get("late")]
+    if late:
+        # 以前因为轮廓差 0.1 mm 没认出来的板：不参与起 id，别的板的 id（已保存项目里的开孔按它存）才不会变
+        rest = [p for p in parts if not p.get("late")]
+        out = _assemble_base(name, box, rest)
+        x = max((p["matrix"][12] + max(p["bbox"][2], p["bbox"][3]) for p in rest), default=0.0)
+        _layout_flat(late, start_x=x + 30, z=-t - 0.5 if out["assembled"] else 0, prefix="extra" if out["assembled"] else "part", grid=True)
+        return out
     dims = _box_dims(name, box) if name in SUPPORTED_3D else None
     assembled = dims is not None
     used: set[str] = set()
@@ -665,7 +930,7 @@ def _layout_flat(parts: list[dict], start_x: float, z: float, prefix: str, grid:
             x, y, row_h = start_x, y + row_h + gap, 0.0
         if p.get("label") == "校准尺":
             p.setdefault("id", "reference")
-        p.setdefault("id", f"{prefix}-{p['seq'] + 1}")
+        p.setdefault("id", f"{prefix}-{p['seq'] + 1}" + (f"-{p['split']}" if p.get("split") else ""))
         p.setdefault("name", _part_name(p, n))
         p.update(face=None, mirror=False,
                  matrix=_matrix((1, 0, 0), (0, 1, 0), (0, 0, 1), (x - bx0, y - by0, z)))
@@ -1026,7 +1291,7 @@ class _Solid:
             poly = poly.buffer(0)
         self.poly = poly
         self.shrunk = poly.buffer(-0.08)
-        self.grown = poly.buffer(0.6)
+        self.grown = poly.buffer(1.05)              # 取样点隔 1 mm：榫头正好插在孔里时，最近的取样点离孔边也可能差 1 mm
         # 只在卡榫可能出现的边缘带取样
         band = poly.difference(poly.buffer(-1.6 * t))
         x0, y0, x1, y1 = poly.bounds
@@ -1052,12 +1317,16 @@ class _Solid:
         self.world = M @ self.local
 
     def hits(self, other: "_Solid"):
-        """(穿透点数, 接触点数)：self 的取样点落在 other 实体里 / 贴着 other."""
+        """(穿透点数, 接触点数)：self 的取样点落在 other 实体里 / 贴着 other.
+
+        两块板不是垂直 / 平行的（多边形盒、斜顶）：激光切出来的边是直上直下的，斜着拼时角上总会叠进去零点几毫米，只算叠得深的。"""
         import shapely
+        c = abs(float(self.M[:3, 2] @ other.M[:3, 2]))
+        deep = 0.3 * other.t if 0.05 < c < 0.998 else 0.0
         q = other.Minv @ self.world
         u, v, w = q[0], q[1], q[2]
         t = other.t
-        inside_w = (w > 0.03 * t) & (w < 0.97 * t)
+        inside_w = (w > 0.03 * t + deep) & (w < 0.97 * t - deep)
         near_w = (w > -0.6) & (w < t + 0.6)
         if not near_w.any():
             return 0, 0
@@ -1065,7 +1334,7 @@ class _Solid:
         col = 0
         if (inside_w & sel).any():
             m = inside_w
-            col = int(shapely.contains_xy(other.shrunk, u[m], v[m]).sum())
+            col = int(shapely.contains_xy(other.poly.buffer(-0.08 - deep) if deep else other.shrunk, u[m], v[m]).sum())
         con = int(shapely.contains_xy(other.grown, u[sel], v[sel]).sum())
         return col, con
 
@@ -1299,7 +1568,8 @@ def pose_report(parts: list[dict], t: float, poses: dict[str, list[float]],
                 continue
             c1, n1 = a.hits(b)
             c2, n2 = b.hits(a)
-            if c1 + c2 > 3:
+            # 斜着切的榫头（墙板稍微倾斜的挂墙架）角上会叠一点点：和咬合的点数比，少于 5% 不算穿透
+            if c1 + c2 > max(3, 0.05 * (n1 + n2)):
                 report[a_id]["collide"].append(b_id)
                 report[b_id]["collide"].append(a_id)
             elif n1 + n2 > 8:

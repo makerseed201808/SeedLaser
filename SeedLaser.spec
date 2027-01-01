@@ -122,6 +122,9 @@ hiddenimports = list({
     'freedesign',
     'dxfout',
     'codes2d',
+    'assembler',
+    'assembly_path',
+    'assembly_pairs',
     # 关键子模块（boxes/__init__.py 直接 import 的）
     'shapely',
     'shapely.geometry',

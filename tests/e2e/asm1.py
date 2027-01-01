@@ -1,6 +1,6 @@
-"""D 线：快速建模里按卡榫边配对自动装配的模型，3D 视图能正常显示（真实界面）。
+"""D 线：快速建模里自动装配的模型，3D 视图能正常显示（真实界面）。
 
-TwoPiece（盒身 + 盒盖，拼成两组）、CompartmentBox（带隔板）、RoundedBox（带活铰链，保持平铺）：
+TwoPiece（盒身 + 盒盖，拼成两组）、CompartmentBox（带隔板的盒身 + 推拉盖）、RoundedBox（带活铰链，保持平铺）：
 选模型 → 点「3D」→ 界面不报错；摆好的板零穿透；「放进设计」后板件数量不变、装配位置带过去。"""
 import asyncio, os, sys
 from playwright.async_api import async_playwright
@@ -23,7 +23,7 @@ async def main():
         await pg.goto(os.environ.get('SEEDBOXES_URL', 'http://127.0.0.1:8765') + '/index.html?dev=1')
         await pg.wait_for_function("document.querySelectorAll('.gen-item').length>0", timeout=60000)
         for name, want in (('TwoPiece', dict(assembled=True, placed=10, groups=2)),
-                           ('CompartmentBox', dict(assembled=True, placed=9, groups=1)),
+                           ('CompartmentBox', dict(assembled=True, placed=13, groups=2)),
                            ('RoundedBox', dict(assembled=False))):
             await pg.evaluate(f"window.SeedApp.select('{name}')")
             await pg.wait_for_function(f"{D}.W.name === '{name}'", timeout=30000)

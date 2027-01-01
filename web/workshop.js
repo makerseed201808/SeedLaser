@@ -5,6 +5,7 @@ import * as THREE from './vendor/three/three.module.min.js';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
 import { SketchEditor, sketchPolys, flattenPath } from './sketch2d.js';
 import { FIT_SQ, FIT_STEPS, FIT_LADDER, ladderSlots, fitResult, stepLabel } from './fit-calc.js';
+import { readPhoto, matchPhoto, applyView, photoCamera } from './photo-match.js';
 
 const api = () => window.pywebview.api;
 const $ = (s) => document.querySelector(s);
@@ -388,7 +389,7 @@ class View3D {
     const box = new THREE.Box3();
     this.root.updateMatrixWorld(true);   // 先应用 z 向上 → y 向上的旋转
     // 拼装模式只对准拼好的部分（旁边散放的零件、校准尺不参与取景）
-    const core = model.assembled ? new Set(model.parts.filter((p) => p.face || (p.id || '').startsWith('inner')).map((p) => p.id)) : null;
+    const core = model.assembled ? new Set(model.parts.filter((p) => (p.joined != null ? p.joined : p.face || (p.id || '').startsWith('inner'))).map((p) => p.id)) : null;
     this.objects.forEach((o, id) => { if (!core || core.has(id)) box.expandByObject(o.mesh); });
     if (!model.assembled && this.overlay) box.expandByObject(this.overlay);     // 二维总览：散落的线也要框进来
     if (box.isEmpty()) this.objects.forEach((o) => box.expandByObject(o.mesh));
@@ -419,6 +420,15 @@ class View3D {
     this.grid = new THREE.GridHelper(span, Math.max(4, span / 10), 0xd8d3c6, 0xe7e3d8);
     this.grid.position.set(center.x, box.min.y - 0.5, center.z);
     this.scene.add(this.grid);
+  }
+
+  // 从指定的方位角、仰角看（度；方位 0 = 从右边看，−90 = 从前面看）：照着照片拼好后转到拍照的角度
+  lookFrom(az, el, roll, fov) {
+    const c = this.controls.target.clone();
+    const d = this.camera.position.distanceTo(c);
+    const a = THREE.MathUtils.degToRad(az), e = THREE.MathUtils.degToRad(el);
+    this.camera.position.set(c.x + d * Math.cos(e) * Math.cos(a), c.y + d * Math.sin(e), c.z - d * Math.cos(e) * Math.sin(a));
+    this.controls.update();
   }
 
   view(dir) {
@@ -498,6 +508,12 @@ function renderPartsPanel() {
     bar.querySelector('#pose-reset-sel').addEventListener('click', () => resetPoses(false));
     bar.querySelector('#pose-reset-all').addEventListener('click', () => resetPoses(true));
   }
+  if (asmButtons()) {
+    const bar = document.createElement('div');
+    bar.innerHTML = `<div class="asm-actions">${asmButtons()}</div>${asmSteps()}`;
+    panel.appendChild(bar);
+    wireAsm(bar);
+  }
   const tip = document.createElement('div');
   tip.className = 'pp-tip';
   tip.textContent = isFree() ? '双击板名改名；用「🛠 3D 编辑器」把板拼起来，自动检查干涉' : '双击 3D 里的板件也可以编辑';
@@ -558,6 +574,7 @@ function setNote(text, kind) {
 
 async function loadModel() {
   if (!W.name || !window.SeedApp) return;
+  endSteps();
   const seq = ++W.loadSeq;
   const name = W.name;
   setNote('正在生成 3D 模型…');
@@ -573,6 +590,8 @@ async function loadModel() {
   if (m.error) { setNote(m.error, 'error'); return; }
   W.model = m;
   W.stale = false;
+  W.asm = null;
+  showPhoto(null);
   const all = Object.values(W.project.edits).flat();
   if (all.length) await ensureShapes(all);
   if (seq !== W.loadSeq) return;
@@ -603,7 +622,10 @@ async function loadModel() {
   } else if (!m.parts.length) setNote(isFree() ? '画板上还没有板件：回到「① 二维设计」画一个闭合的切割图形（比如矩形），它就是一块板。' : '这个生成器没有可识别的闭合板件，无法生成 3D 模型。', 'info');
   else if (m.free) setNote('自由设计：板件按二维画板上的位置平放。拖动板件靠近会自动吸附，或点「🧩 按卡榫自动拼装」；拼好后自动检查干涉。', 'info');
   else if (m.auto) {
-    setNote(`自动装配（试验）：已拼上 ${m.placed} 块板${m.floating ? `，另有 ${m.floating} 块（隔板、盖子等）放在旁边` : ''}。` +
+    // 「能咬合」和「拼对」分开说：没接上的卡榫、还有几种拼法一样卡得上，都要让人知道
+    setNote(`自动装配：拼上 ${m.placed} 块板${m.floating ? `，另有 ${m.floating} 块没拼上，放在旁边` : ''}。` +
+            (m.joint_open ? `还有 ${m.joint_open} 处卡榫没接上，可能没拼对。` : '') +
+            (m.alts && m.alts.length ? `光看轮廓有 ${m.alts.length + 1} 种拼法都卡得上，和实物不一样就点「换一种拼法」。` : '') +
             '形状仅供参考，以图纸为准。', 'info');
   } else setNote(m.assembled ? '' : '这个生成器暂不支持拼装预览，下面是所有板件平铺的样子（仍可开孔、加文字、禁用）。',
                m.assembled ? '' : 'info');
@@ -624,6 +646,7 @@ function rebuildPart(id) {
 
 function setMode(mode) {
   if (mode !== '3d' && SF.open) closeSketchForge();
+  if (mode !== '3d') endSteps();
   W.mode = mode;
   $('#tab-2d').classList.toggle('on', mode === '2d');
   $('#tab-3d').classList.toggle('on', mode === '3d');
@@ -955,22 +978,30 @@ function renderAssemblePanel(panel) {
   panel.classList.add('free');
   panel.innerHTML = `<div class="pp-head"><span>② 3D 装配</span></div>
     <div class="asm-actions">
-      <button class="primary" data-k="auto" title="按画板里配对好的卡榫把板自动拼起来">🧩 按卡榫自动拼装</button>
+      <button class="primary" data-k="auto" title="自己认卡榫、自己摸索怎么拼：画板里配好对的卡榫优先，导入的图纸也能拼">🧩 按卡榫自动拼装</button>
+      <button data-k="photo" title="选一张成品照片，照着它拼：背景干净、东西拍全、就是这套图纸做出来的，认得最准">🖼 照着实物图拼</button>
       <button data-k="sf" title="在完整的 3D 编辑器里移动、旋转板件；靠近时自动吸附">🛠 手动摆放</button>
       <button data-k="flat" title="所有板平放在台面上（按画板上的位置）">拆开平铺</button>
       <button data-k="tee" title="在「手动摆放」里把带 A 边的板立到另一块板上（边贴着板面），点这里就在下面那块板上开插槽并配对">🔩 按摆放开插槽</button>
       ${W.teeUndo ? '<button data-k="teeundo" title="撤销刚才「按摆放开插槽」开的孔和配对">↩ 撤销开槽</button>' : ''}
+      ${asmButtons()}
     </div>
+    ${asmSteps()}
     <div class="asm-check">${!W.pose.report ? '<span class="pp-free">拼装后会自动检查有没有穿透</span>'
       : bad.length ? `<span class="pp-bad">穿透：${bad.map((p) => esc(p.name)).join('、')}</span>`
       : '<span class="pp-ok">✓ 没有穿透</span>'}${loose.length && W.pose.report ? `<span class="pp-free">还没连上：${loose.map((p) => esc(p.name)).join('、')}</span>` : ''}</div>
     <p class="asm-tip">要改形状：点上方「① 二维设计」。确认拼对了：点「③ 加工作业」排版导出。</p>`;
+  wireAsm(panel);
   panel.querySelector('[data-k=auto]').addEventListener('click', () => freeAutoAssemble());
+  panel.querySelector('[data-k=photo]').addEventListener('click', () => pickPhoto());
   panel.querySelector('[data-k=sf]').addEventListener('click', () => openSketchForge());
   panel.querySelector('[data-k=tee]').addEventListener('click', () => teeSlots());
   const tu = panel.querySelector('[data-k=teeundo]');
   if (tu) tu.addEventListener('click', () => undoTee());
   panel.querySelector('[data-k=flat]').addEventListener('click', () => {
+    endSteps();
+    W.asm = null;
+    showPhoto(null);
     W.project.poses = {};
     W.model.parts.forEach((p) => { const o = view && view.objects.get(p.id); if (o) { o.group.matrix.fromArray(p.matrix); o.group.matrixWorldNeedsUpdate = true; } });
     if (view) view.fit(W.model);
@@ -1821,8 +1852,10 @@ const checkPose = debounce(async (quiet) => {
   const connHint = badConn.length ? `；${badConn.length} 处连接有问题（在二维画板的「连接」清单里点它可以定位）` : '';
   if (bad.length) setNote(`有 ${bad.length} 块板互相穿透（红色）：${bad.map(nameOf).join('、')}${connHint}`, 'error');
   else if (badConn.length) setNote(`${badConn.length} 处连接有问题：${badConn.map((c) => c.why.replace(/^3D 里/, '')).join('；')}（在二维画板的「连接」清单里点它可以定位）`, 'error');
+  else if (W.asmNote) setNote(`${W.asmNote}；✓ 没有穿透`, 'info');       // 刚自动拼完：说清拼成了什么样，比「都已咬合」有用
   else if (!loose.length && ids.length > 1) setNote('✓ 所有板件都已咬合，没有穿透', 'ok');
   else setNote(`没有穿透；${loose.map(nameOf).join('、')} 还没有和主体连在一起`, 'info');
+  W.asmNote = null;
 }, 150);
 
 function afterPoseChange() {
@@ -2552,10 +2585,12 @@ function solveAssembly(ids, links, root, t) {
 
 async function freeAutoAssemble() {
   if (!W.model || !W.model.token) return null;
+  endSteps();
+  W.asm = null;
   const t = W.model.thickness || 3;
   const dis = new Set(W.project.disabled);
-  const ids = W.model.parts.filter((p) => !dis.has(p.id) && jointsOf(p.id).length).map((p) => p.id);
-  if (ids.length < 2) { toast('至少要有两块带卡榫的板才能自动拼装（用草图里的「卡榫」「插槽」工具做）', 'error'); return null; }
+  const every = W.model.parts.filter((p) => !dis.has(p.id) && p.id !== 'reference').map((p) => p.id);
+  const ids = every.filter((id) => jointsOf(id).length);
   const links = [];
   for (let i = 0; i < ids.length; i++) {
     for (let k = i + 1; k < ids.length; k++) {
@@ -2565,7 +2600,7 @@ async function freeAutoAssemble() {
       }));
     }
   }
-  if (!links.length) { toast('没找到能配对的卡榫：两条边的长度和齿的设置要一样（A 配 B、A 配凹槽、A 配插槽）', 'error'); return null; }
+  if (!links.length) return solveAssembly2(every);      // 没有用「卡榫」工具配过对（导入的图纸、生成器放进来的板）：只看轮廓自己摸索
   const degree = (id) => links.filter((l) => l.a === id || l.b === id).length;
   const root = ids.slice().sort((x, y) => degree(y) - degree(x))[0];
   const poses = {};                               // 记录拼装后的姿态（root 也记：之后画板里挪动它不影响装配）
@@ -2618,19 +2653,328 @@ async function freeAutoAssemble() {
     placed.add(best.q);
     used.add(best.jq.id); used.add(best.jp.id);
   }
+  if (placed.size < every.length) {                    // 画板里配好的卡榫没把板用全：通用装配能拼上更多就用它的
+    const msg = await solveAssembly2(every, placed.size);
+    if (msg) return msg;
+  }
+  applyPoses(poses);
+  const left = ids.filter((id) => !placed.has(id));
+  const msg = `🧩 已按卡榫拼好 ${placed.size} 块板` + (left.length ? `；${left.map(nameOf).join('、')} 没找到能配上的卡榫` : '');
+  toast(msg, left.length ? '' : 'success');
+  return msg;
+}
+
+// 把一组摆放位置放到 3D 里（没给的板回到默认位置）
+function applyPoses(poses) {
   W.project.poses = poses;
   W.model.parts.forEach((p) => {
     const o = view && view.objects.get(p.id);
     if (o) { o.group.matrix.fromArray(poseOf(p)); o.group.matrixWorldNeedsUpdate = true; }
   });
-  if (view) view.fit({ ...W.model, assembled: true });
+  if (view) view.fit({ ...W.model, assembled: isFree() || W.model.assembled });
   projectChanged();
   renderPartsPanel();
   checkPose();
-  const left = ids.filter((id) => !placed.has(id));
-  const msg = `🧩 已按卡榫拼好 ${placed.size} 块板` + (left.length ? `；${left.map(nameOf).join('、')} 没找到能配上的卡榫` : '');
-  toast(msg, left.length ? '' : 'success');
+}
+
+// ---- 通用自动装配（后端 assembler.py）：只看板件轮廓，自己认卡榫、摸索怎么拼。导入的图纸、没画过卡榫的板也能拼
+// better：已经有一种办法拼上了几块，通用装配拼得更多才采用（否则返回 null）
+async function solveAssembly2(every, better) {
+  if (every.length < 2) { toast('画板上只有一块板，不用拼。可以直接去「③ 加工作业」', 'info'); return null; }
+  setNote('正在摸索怎么拼…（板多的时候要几秒）', 'info');
+  const token = W.model.token;
+  const r = await api().solve_assembly(token, W.project.sketches || {}, every);
+  if (!W.model || W.model.token !== token) return null;
+  const n = r.error ? 0 : Object.keys(r.poses).length;
+  if (better != null && n <= better) return null;
+  if (r.error || !n) {
+    const why = r.error || r.reason;
+    setNote(why, 'info');
+    toast(why, r.error ? 'error' : 'info');
+    return null;
+  }
+  // 摆到台面上：有没拼上的板时，拼好的放在它们左边，不压在一起
+  const box = new THREE.Box3();
+  const t = W.model.thickness || 3;
+  Object.entries(r.poses).forEach(([id, m]) => {
+    const M = new THREE.Matrix4().fromArray(m);
+    partById(id).outer.forEach(([x, y]) => [0, t].forEach((z) => box.expandByPoint(new THREE.Vector3(x, y, z).applyMatrix4(M))));
+  });
+  const dx = r.left.length ? -box.max.x - 40 : -box.min.x;
+  const move = (ps) => Object.fromEntries(Object.entries(ps).map(([id, m]) => {
+    const q = m.slice();
+    q[12] += dx; q[13] -= box.min.y; q[14] -= box.min.z;
+    return [id, q.map((v) => Math.round(v * 1e4) / 1e4)];
+  }));
+  const base = move(r.poses);
+  W.asm = { list: [base, ...r.alts.map((a) => ({ ...base, ...move(a) }))], at: 0, open: r.open, thickness: r.thickness };
+  applyPoses(base);
+  const parts = [`🧩 已自动拼好 ${n} 块板`];
+  if (r.groups.length > 1) parts.push(`拼成 ${r.groups.length} 件`);
+  if (r.left.length) parts.push(`${r.left.slice(0, 4).map(nameOf).join('、')}${r.left.length > 4 ? ` 等 ${r.left.length} 块` : ''} 没拼上${r.flex.length ? '（带活铰链的要弯起来装，还不会弯板）' : ''}`);
+  if (r.open) parts.push(`还有 ${r.open} 处卡榫没接上，可能没拼对`);
+  if (r.thickness) parts.push(`图纸像是按 ${r.thickness.maybe} mm 的板画的，现在材料厚度是 ${r.thickness.now} mm，改成一样再拼会更准`);
+  if (r.alts.length) parts.push(`光看轮廓有 ${r.alts.length + 1} 种拼法都卡得上，和实物不一样就点「换一种拼法」`);
+  const msg = W.asmNote = parts.join('；');
+  setNote(msg, 'info');
+  toast(msg, r.left.length || r.open ? 'info' : 'success');
   return msg;
+}
+
+// ---- 照着实物图拼：后端给出几种都卡得上的拼法，和照片比，挑最像的一种，3D 转到拍照的角度（算法在 photo-match.js）
+function pickPhoto() {
+  const f = document.createElement('input');
+  f.type = 'file';
+  f.accept = 'image/*';
+  f.className = 'photo-file';
+  f.style.display = 'none';
+  f.addEventListener('change', () => { if (f.files[0]) photoAssemble(f.files[0]); f.remove(); });
+  document.body.appendChild(f);
+  f.click();
+}
+
+async function readPixels(file) {
+  const bad = () => new Error('这个文件打不开，请选 JPG 或 PNG 照片');
+  const url = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(bad()); r.readAsDataURL(file); });
+  const img = new Image();
+  await new Promise((ok, no) => { img.onload = ok; img.onerror = () => no(bad()); img.src = url; });
+  // 取照片里的一块，缩到长边不超过 420 像素（够认卡榫和板边，再大只是更慢）
+  const cut = (x, y, w, h) => {
+    const k = Math.min(1, 420 / Math.max(w, h));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w * k));
+    c.height = Math.max(1, Math.round(h * k));
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.imageSmoothingQuality = 'high';
+    g.fillStyle = '#fff';                                  // 透明底的图按白底算
+    g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(img, x, y, w, h, 0, 0, c.width, c.height);
+    return { data: g.getImageData(0, 0, c.width, c.height).data, w: c.width, h: c.height, url: c.toDataURL('image/jpeg', 0.85) };
+  };
+  return { w: img.naturalWidth, h: img.naturalHeight, cut };
+}
+
+// 先在整张照片里找到东西，再把那一块单独放大重抠一遍：东西只占画面一小块时，细节才看得清
+function findInPhoto(px) {
+  const all = px.cut(0, 0, px.w, px.h);
+  const first = readPhoto(all.data, all.w, all.h);
+  if (!first) return { photo: null, url: all.url };
+  const k = px.w / all.w;
+  const [x0, y0, x1, y1] = first.box.map((v) => v * k);
+  const m = 0.2 * Math.max(x1 - x0, y1 - y0);
+  const a = Math.max(0, x0 - m), b = Math.max(0, y0 - m), w = Math.min(px.w, x1 + m) - a, h = Math.min(px.h, y1 + m) - b;
+  if (w * h < 0.7 * px.w * px.h) {
+    const near = px.cut(a, b, w, h);
+    const again = readPhoto(near.data, near.w, near.h);
+    if (again && Math.abs(Math.log(again.aspect / first.aspect)) < 0.15) return { photo: again, url: near.url };
+  }
+  return { photo: first, url: all.url };
+}
+
+async function photoAssemble(file) {
+  if (!isFree() || !W.model) return null;
+  endSteps();
+  const say = (text, kind) => { setNote(text, kind || 'info'); return text; };
+  let px;
+  try { px = await readPixels(file); } catch (e) { toast(e.message, 'error'); return say(e.message, 'error'); }
+  const { photo, url } = findInPhoto(px);
+  if (!photo) {
+    const why = '照片里的东西抠不出来：换一张背景干净、颜色和板子分得开的照片，东西要拍全、四周留一点空';
+    toast(why, 'error');
+    return say(why, 'error');
+  }
+  const dis = new Set(W.project.disabled);
+  const every = W.model.parts.filter((p) => !dis.has(p.id) && p.id !== 'reference').map((p) => p.id);
+  say('正在摸索有哪几种拼法…');
+  const token = W.model.token;
+  const r = await api().solve_assembly(token, W.project.sketches || {}, every, 12);
+  if (!W.model || W.model.token !== token) return null;
+  if (r.error || !Object.keys(r.poses).length) { toast(r.error || r.reason, r.error ? 'error' : 'info'); return say(r.error || r.reason); }
+  const main = r.groups[0];                                // 照片里只认最大的那一件
+  const t = W.model.thickness || 3;
+  const plates = Object.fromEntries(main.map((id) => [id, { outer: partById(id).outer, holes: partById(id).holes }]));
+  const only = (ps) => Object.fromEntries(main.map((id) => [id, ps[id]]));
+  const cands = [{ pose: only(r.poses), cost: 0 }, ...r.alts.map((a, i) => ({ pose: only({ ...r.poses, ...a }), cost: r.alt_costs[i] }))];
+  const t0 = performance.now();
+  let beat = t0;
+  const res = await matchPhoto(photo, plates, cands, t, { tick: async (n, of, what) => {
+    if (performance.now() - beat < 60) return;
+    say(`正在对照照片：第 ${n + 1} / ${of} 种拼法，${what}…`);
+    await new Promise((ok) => setTimeout(ok));
+    beat = performance.now();
+  } });
+  if (!W.model || W.model.token !== token) return null;
+  const best = res.order[0];
+  const sure = res.fit >= 0.9;                             // 轮廓都对不上时，照片说的不算：角度、正反都不改，只用卡榫摸索的结果
+  const same = cands.filter((c) => c.cost < 0.6);
+  // 每种拼法都按照片里的立法摆正；像的排前面，「换一种拼法」照这个顺序换
+  const list = (sure ? res.order.map((o) => applyView(cands[o.k].pose, o.up, o.mirror, t)) : same.map((c) => c.pose)).map((p) => standOnFloor(p, plates, t));
+  const rest = every.filter((id) => !main.includes(id) && r.poses[id]);
+  const right = Math.max(...Object.entries(list[0]).flatMap(([id, m]) => plates[id].outer.map(([x, y]) => m[0] * x + m[4] * y + Math.max(0, m[8] * t) + m[12])));
+  const left = Math.min(...rest.flatMap((id) => partById(id).outer.map(([x, y]) => { const m = r.poses[id]; return m[0] * x + m[4] * y + Math.min(0, m[8] * t) + m[12]; })), Infinity);
+  const others = Object.fromEntries(rest.map((id) => { const m = r.poses[id].slice(); m[12] += right + 30 - left; return [id, m]; }));
+  W.asm = { list: list.map((p) => ({ ...others, ...p })), at: 0, open: r.open, photo: { order: res.order.map((o) => ({ k: o.k, score: o.score })), lead: res.lead, fit: res.fit, sure, ms: performance.now() - t0 } };
+  applyPoses({ ...W.asm.list[0] });
+  showPhoto(url);
+  if (view && sure) view.lookFrom(...photoCamera(best));
+  const parts = [];
+  const alike = res.order.filter((o) => o.score > best.score - 0.1).length;
+  if (!sure) {
+    parts.push(`照片和这套图纸对不上（轮廓只重合 ${Math.round(res.fit * 100)}%），先按卡榫自己摸索的结果拼好了。换一张背景干净、东西拍全的照片会认得准；尺寸也要和图纸一样`);
+  } else if (cands.length === 1) parts.push('🖼 卡得上的只有这一种拼法，和照片对得上，3D 已转到拍照的角度');
+  else if (alike === 1) parts.push(`🖼 卡得上的拼法有 ${cands.length} 种，照片里的是这一种，3D 已转到拍照的角度`);
+  else parts.push(`🖼 有 ${alike} 种拼法和照片差不多像，先用了最像的，3D 已转到拍照的角度；对照右下角的照片看，不一样就点「换一种拼法」`);
+  if (r.left.length) parts.push(`${r.left.length} 块没拼上`);
+  const msg = W.asmNote = say(parts.join('；'));
+  toast(msg, sure ? 'success' : 'info');
+  return msg;
+}
+
+// 挪到台面上：最低点在 0，左前角在原点
+function standOnFloor(pose, plates, t) {
+  const lo = [Infinity, Infinity, Infinity];
+  Object.entries(pose).forEach(([id, m]) => plates[id].outer.forEach(([x, y]) => [0, t].forEach((z) => {
+    for (let r = 0; r < 3; r++) lo[r] = Math.min(lo[r], m[r] * x + m[4 + r] * y + m[8 + r] * z + m[12 + r]);
+  })));
+  return Object.fromEntries(Object.entries(pose).map(([id, m]) => {
+    const q = m.slice();
+    for (let r = 0; r < 3; r++) q[12 + r] -= lo[r];
+    return [id, q.map((v) => Math.round(v * 1e4) / 1e4)];
+  }));
+}
+
+// 3D 右下角的对照小图
+function showPhoto(url) {
+  let box = $('#photo-ref');
+  if (!url) { if (box) box.remove(); return; }
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'photo-ref';
+    box.innerHTML = '<img alt="实物照片"><button title="收起照片">×</button>';
+    box.querySelector('button').addEventListener('click', () => showPhoto(null));
+    $('#view3d-canvas').parentElement.appendChild(box);
+  }
+  box.querySelector('img').src = url;
+}
+
+// ---- 拼好以后：换一种拼法、看装配顺序（快速建模和自由设计共用）
+// 一样卡得上的几种拼法：[摆放位置表…]，第一个是现在默认的
+function asmVariants() {
+  if (isFree()) return W.asm ? W.asm.list : [];
+  const m = W.model;
+  return m && m.alts && m.alts.length ? [{}, ...m.alts] : [];
+}
+
+function asmButtons() {
+  const v = asmVariants();
+  const at = (W.asm && W.asm.at) || 0;
+  const on = W.model && (isFree() ? Object.keys(W.project.poses || {}).length > 1 : W.model.assembled);
+  if (!on) return '';
+  return (v.length > 1 ? `<button data-asm="next" title="光看轮廓有 ${v.length} 种拼法都卡得上：换下一种，和实物一样的就是对的">🔀 换一种拼法（${at + 1}/${v.length}）</button>` : '')
+    + `<button data-asm="steps" title="一块一块演示：先放哪块，后面每块从哪个方向装进去">${W.steps ? '⏹ 停止演示' : '▶ 装配顺序'}</button>`;
+}
+
+function asmSteps() {
+  if (!W.steps) return '';
+  return `<ol class="asm-steps">${W.steps.list.map((s, i) => `<li class="${i === W.steps.at ? 'on' : ''}" data-step="${i}">${esc(s.text)}</li>`).join('')}</ol>`;
+}
+
+function wireAsm(panel) {
+  const nx = panel.querySelector('[data-asm=next]');
+  if (nx) nx.addEventListener('click', () => nextVariant());
+  const st = panel.querySelector('[data-asm=steps]');
+  if (st) st.addEventListener('click', () => (W.steps ? endSteps() : playSteps()));
+  panel.querySelectorAll('[data-step]').forEach((li) => li.addEventListener('click', () => showStep(Number(li.dataset.step), false)));
+}
+
+function nextVariant() {
+  const v = asmVariants();
+  if (v.length < 2) return;
+  endSteps();
+  const at = (((W.asm && W.asm.at) || 0) + 1) % v.length;
+  W.asm = { ...(W.asm || {}), at };
+  applyPoses({ ...v[at] });
+  W.asmNote = `第 ${at + 1} 种拼法（共 ${v.length} 种，都卡得上）。和实物对照，一样的就是对的`;
+  setNote(W.asmNote, 'info');
+}
+
+async function playSteps() {
+  if (!W.model || !W.model.token || !view) return;
+  const dis = new Set(W.project.disabled);
+  const ids = W.model.parts.filter((p) => !dis.has(p.id) && p.id !== 'reference').map((p) => p.id);
+  const poses = Object.fromEntries(ids.map((id) => [id, poseOf(partById(id)).slice()]));
+  const token = W.model.token;
+  setNote('正在算装配顺序…', 'info');
+  const r = await api().assembly_steps(token, poses, W.project.sketches || {}, ids);
+  if (!W.model || W.model.token !== token) return;
+  if (r.error) { setNote(r.error, 'error'); return; }
+  if (!r.steps.length) { setNote('还没有拼在一起的板：先自动拼装，或者用「手动摆放」摆好，再看装配顺序。', 'info'); return; }
+  W.steps = { list: r.steps, stuck: r.stuck, at: 0, poses, raf: 0, timer: 0 };
+  showStep(0, true);
+}
+
+// 演示第 k 步：前面的板已经装好，这一步的板沿装进去的方向移进来。auto：放完自动下一步
+function showStep(k, auto) {
+  const S = W.steps;
+  if (!S || !view) return;
+  cancelAnimationFrame(S.raf);
+  clearTimeout(S.timer);
+  S.at = k;
+  const shown = new Set(S.list.slice(0, k + 1).flatMap((s) => s.parts));
+  const all = new Set(S.list.flatMap((s) => s.parts));
+  view.objects.forEach((o, id) => {
+    o.group.visible = shown.has(id);
+    if (all.has(id)) { o.group.matrix.fromArray(S.poses[id]); o.group.matrixWorldNeedsUpdate = true; }
+  });
+  const s = S.list[k];
+  renderPartsPanel();
+  const li = document.querySelector('.asm-steps li.on');
+  if (li) li.scrollIntoView({ block: 'nearest' });
+  setNote(`第 ${k + 1} 步，共 ${S.list.length} 步：${s.text}`, 'info');
+  const far = s.dir ? Math.min(Math.max(s.dist, 40), 260) : 0;
+  const t0 = performance.now();
+  const ms = far ? 750 : 250;
+  const next = () => {
+    if (!auto || W.steps !== S) return;
+    if (k + 1 < S.list.length) S.timer = setTimeout(() => showStep(k + 1, true), 550);
+    else S.timer = setTimeout(() => endSteps(true), 900);
+  };
+  const tick = (now) => {
+    if (W.steps !== S || S.at !== k) return;
+    const u = Math.min(1, (now - t0) / ms);
+    const q = far * (1 - u) ** 2;
+    s.parts.forEach((id) => {
+      const o = view.objects.get(id);
+      if (!o) return;
+      const m = S.poses[id].slice();
+      if (s.dir) { m[12] -= s.dir[0] * q; m[13] -= s.dir[1] * q; m[14] -= s.dir[2] * q; }
+      o.group.matrix.fromArray(m);
+      o.group.matrixWorldNeedsUpdate = true;
+    });
+    if (u < 1) S.raf = requestAnimationFrame(tick); else next();
+  };
+  S.raf = requestAnimationFrame(tick);
+}
+
+function endSteps(done) {
+  const S = W.steps;
+  if (!S) return;
+  cancelAnimationFrame(S.raf);
+  clearTimeout(S.timer);
+  W.steps = null;
+  if (view) {
+    view.objects.forEach((o, id) => {
+      o.group.visible = true;
+      const p = W.model && partById(id);
+      if (p) { o.group.matrix.fromArray(poseOf(p)); o.group.matrixWorldNeedsUpdate = true; }
+    });
+    view.refreshStates();
+  }
+  renderPartsPanel();
+  if (done === true) {
+    setNote(`装配顺序演示完了，共 ${S.list.length} 步。` + (S.stuck.length
+      ? `「${S.stuck.slice(0, 5).map(nameOf).join('、')}${S.stuck.length > 5 ? '」等' : '」'}直着推不进去：要稍微掰弯、几块一起对准，或者图纸要改。` : ''), S.stuck.length ? 'info' : 'ok');
+  } else setNote('');
 }
 
 // ---- B6：3D 里把带 A 边的板立在另一块板上 → 在那块板的二维草图里自动开插槽并配对
@@ -3083,7 +3427,7 @@ if (new URLSearchParams(location.search).has('dev')) {
     get view() { return view; },
     get poser() { return poser; },
     get sketchEd() { return sketchEd; },
-    SF, sfCommand, sfSync, freeAutoAssemble, connStates, teeCandidates, teeSlots, checkPose: () => checkPose(), get connState() { return W.connStates; }, openSheet, setStage, fitTestDialog, nameplateDialog, generateFitTest, openSketchForge, closeSketchForge, sfReloadPoses, mateOptions, jointsOf, freeAdd, openEditor, partById,
+    SF, sfCommand, sfSync, freeAutoAssemble, photoAssemble, applyPoses, nextVariant, asmVariants, playSteps, showStep, endSteps, connStates, teeCandidates, teeSlots, checkPose: () => checkPose(), get connState() { return W.connStates; }, openSheet, setStage, fitTestDialog, nameplateDialog, generateFitTest, openSketchForge, closeSketchForge, sfReloadPoses, mateOptions, jointsOf, freeAdd, openEditor, partById,
     // 板件在屏幕上的位置（像素，相对视口）
     screenOf(id) {
       const o = view.objects.get(id);

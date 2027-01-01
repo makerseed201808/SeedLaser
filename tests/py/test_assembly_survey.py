@@ -1,4 +1,5 @@
 """快速建模自动装配普查（D 线 D1）：能自动拼装的模型只增不减，拼出来的都要零穿透、全部连通；普查表是最新的。
+这里验的是「能咬合」，不是「拼对」（和实物一样）。拼对要对照成品照片看，见 docs/assembly-photo-review.md。
 运行：.venv/bin/python tests/py/test_assembly_survey.py
 
 基线：
@@ -6,6 +7,8 @@
   2026-12-19 加上按边配对（D2 ~ D4）之后，云端实测：能拼 85 个，全部验收通过，35 个把全部板都拼上。
   2026-12-19 对照 boxes.py 成品照片看过一遍之后，关掉 4 个摆得不对的（UnevenHeightBox、StackableBin、Rotary、PizzaShovel），
   并改了并列摆法的取舍和摆正朝向的规则：能拼 81 个，全部验收通过，36 个把全部板都拼上。
+  2027-01-01 换成通用装配算法（assembler.py）、并把一次画好几块板的模型拆全（多认出 208 块板）之后：能拼 114 个，全部验收通过，
+  63 个把全部板都拼上。
 下面的下限比实测略低一点（换一台电脑 / 换 shapely 版本，个别模型可能差一两块板）；以后改装配算法，这三个数只能涨，不能跌
 （看过实物 / 照片确认摆错的模型加进 model3d.JOINT_DENY 时除外，要在这里写明）。"""
 import os
@@ -16,7 +19,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'scripts'))
 import assembly_survey as survey  # noqa: E402
 
-BASE_ASSEMBLED, BASE_OK, BASE_FULL = 78, 78, 34
+BASE_ASSEMBLED, BASE_OK, BASE_FULL = 110, 110, 60
 
 rows = survey.survey()
 s = survey.summary(rows)

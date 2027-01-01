@@ -1,44 +1,60 @@
-# 自动装配结果对照成品照片（2026-12-19）
+# 自动装配结果对照成品照片（2027-01-01，通用算法）
+
+这里看的是「拼对」（和实物一样），不是「能咬合」。能不能咬合由程序判定，见 `docs/assembly-survey.md`。
 
 做法：把每个能自动拼装的模型用默认参数生成 3D，渲染成图，和 boxes.py 上游仓库里这个模型的成品照片
 （`static/samples/<模型名>.jpg`，就是 boxes.py 网站上每个模型页面的那张图）并排放在一起，人眼比对。
 
 要注意的限制：
 
-- 是 Claude 看缩略图比的，不是逐块板量出来的；「一致」指整体结构对得上（哪些板围成盒身、隔板在里面、盖子是另一组……）。
-- 照片里的实物用的参数和默认参数不一定一样（比如格子数、层数不同），这种差别不算不一致。
-- 「部分」= 只拼上了一部分板，拼上的这部分和照片对得上，其余的板平放在旁边。
-- 只有 5 个手写配方的模型有程序上的逐块核对（`tests/py/test_joint_assembly.py`）。
+- 是 Claude 看缩略图比的，不是逐块板量出来的；「一致」指整体结构对得上（哪些板围成盒身、隔板在里面、盖子是另一件……）。
+  前后板换一下、某块板正反面反了这类细节，缩略图上看不出来。
+- 照片里的实物用的参数和默认参数不一定一样（长宽高、格子数、层数），这种差别不算不一致。
+- 只有 5 个手写配方的模型有程序上的逐块核对（`tests/py/test_joint_assembly.py`）；另有 197 道随机参数的题用配方当标准答案，见 `docs/assembly-algorithm.md`。
 
-## 和照片一致（62 个）
+## 全部板都拼上，和照片一致（59 个）
 
-全部板都拼上：BinTray、ClosedBox、DiceTower、NotesHolder、OpenBox、SmallPartsTray2、WallPlaneHolder、ABox、BasedBox、BrickSorter、
-DrillBox、StorageRack、StorageShelf、TwoPiece（盒身 + 盒盖两组）、TypeTray、UniversalBox、BirdHouse、BookHolder、CardHolder、
-DisplayCase、Hook、MagazineFile、IntegratedHingeBox（盒身 + 盒盖两组）、SlidingDrawer（抽屉 + 外壳两组）、Spool、WallConsole、
-WallHopper、WallRack、WallTypeTray。
+ABox、AngledBox、BasedBox、BinTray、BirdHouse、BookHolder、BrickSorter、CardHolder、Castle、ClosedBox、CompartmentBox（盒身 + 盖）、Console、
+Desksign、DiceBox（两半）、DiceTower、DiscRack、DisplayCase、DisplayShelf、DrillBox、EuroRackSkiff、Hook、IntegratedHingeBox（盒身 + 盖）、
+KeyHolder、LBeam、LaptopStand、MagazineFile、NotesHolder、OpenBox、PhoneHolder、PirateChest（箱身 + 盖）、RegularBox、RegularStarBox（两半）、
+SBCMicroRack、SlantedTray、SlidingDrawer（抽屉 + 外壳）、SmallPartsTray2、SpicesRack、Spool、StorageRack、StorageShelf、Tetris、TrayInsert、
+TwoPiece（盒身 + 盒盖）、TypeTray、UnevenHeightBox（盒身 + 斜口盖）、UniversalBox、WallCaliper、WallConsole、WallDrillBox、WallHopper、
+WallPinRow、WallPlaneHolder、WallPliersHolder、WallRack、WallSlottedHolder、WallStairs、WallTypeTray、WallWrenchHolder、ZBeam。
 
-部分：CardBox（没有盖）、Castle（只有塔）、CoinDisplay、DiceBox、EuroRackSkiff、GridfinityBase、GridfinityDrillBox、Matrix、SideHingeBox、
-CompartmentBox（没有盖）、CoinBankSafe、Console2、DividerTray（没有活动隔板）、DrillStand、ElectronicsBox、HalfBox、HingeBox、
-MakitaPowerSupply、OttoBody、OttoLegs、PirateChest、RackBox、Rack19Box、RoyalGame、SideDoorHousing、SmallPartsTray、TrafficLight、
-WallDrillBox、FilamentSpool、Shadowbox（两个框）、FlexBox2、FlexBox3、ShutterBox（后三个只拼了不带活铰链的板）。
+## 拼上了一部分，这部分和照片对得上，其余的板平放在旁边（44 个）
 
-## 结构对，但摆的朝向不对（躺着或斜着，14 个）
+- 剩下的是弯板（活铰链），还不会弯：BreadBox、ShutterBox、FlexBox2、FlexBox3、FlexBox4、Shoe。
+- 剩下的板上没有卡榫（标签、垫片、旋钮、齿轮、螺丝固定的盖子、活动隔板、斜坡板）：CanStorage、CardBox、Dispenser、DividerTray、ElectronicsBox、
+  FatBallDispenser、FilamentSpool、GearBox、GridfinityBase、GridfinityDrillBox、HingeBox、LaserClamp、MakitaPowerSupply、Matrix、OttoBody、
+  OttoLegs、PaintStorage、PizzaShovel、Rack19Box、RackBox、RollHolder、RoyalGame、Shadowbox、SideHingeBox、SmallPartsTray、StackableBin、
+  TrafficLight、WallRollHolder、WallStackableBin、WineRack。
+- 剩下的板有卡榫，但算法没装上：AgricolaInsert（100 块里 34 块，几个带半槽隔板的小盒）、CoinBankSafe（门和转盘 11 块）、SideDoorHousing（门 10 块）、
+  Console2（后板等 3 块）、HobbyCase（2 块）、CoinDisplay（托币的两块板叠在一起插进双倍深的槽）。
+- 上游图纸本身有问题，装不全：HalfBox（底板少画一排插孔，第三块撑板没处插）、DrillStand（右侧板少一排插孔）。
 
-DisplayShelf、DiscRack、SlantedTray、WallStairs、WallPliersHolder、PaintStorage（部分）、Dispenser（部分）、CanStorage（部分）、
-GearBox（部分）、WallStackableBin（部分）、WallPinRow（部分）、BreadBox（部分）、FlexBook（部分）、Shoe（部分）。
+## 结构对，但有出入（2 个）
 
-朝向是按「立着的板在图纸上是正着画的」「最下面有底板」「生成器给板起的名字」猜的，这些模型猜错了；在 3D 里转一下能看，位置关系是对的。
+- AngledCutJig：前面的小挡板单独成了一件，照片里是接在主体上的。
+- WallChiselHolder：撑板都插在背板上了，顶板没接上——上游把 9 个插孔画到了板外面。
 
-## 上游没有照片，没法核对（5 个）
+## 上游没有照片，没法核对（9 个）
 
-OrganPipe、DinRailBox、Keypad、Rack10Box、Rack19HalfWidth。
+DinRailBox、Keypad、NemaMount、OrganPipe、PoleHook、Rack10Box、Rack19HalfWidth、SevenSegmentClock、TriangleLamp。
+其中 Keypad 的底板装不上：上游把底板的齿画成 6 mm 一格，侧板是 12.5 mm 一格，对不上。
 
-## 看过不对，已经关掉自动装配（保持平铺，5 个）
+## 看过不对，关掉自动装配（保持平铺，6 个）
 
-- TriangleLamp：三棱柱，相邻两面夹角 60°，现在的配合规则只有直角。
-- UnevenHeightBox：一个斜顶盒子被拆成了两半。
-- StackableBin：只拼出不成形的一小部分。
-- Rotary：只拼出几段零散的条。
-- PizzaShovel：只拼上 4 块，看不出是什么。
+- Arcade、AirPurifier：大半块板没装对地方。
+- CarbonFilter：124 块板只拼出几段散件。
+- Rotary：55 块只拼出几段零散的条。
+- FlexBox5：两块端板要靠弯起来的侧壁隔开，现在直接插在一起。
+- SevenSegmentPattern：是一组孔的图案，不是盒子。
 
 名单在 `model3d.JOINT_DENY`。
+
+## 和上一次（2026-12-19）比
+
+- 以前关掉的 TriangleLamp、UnevenHeightBox、StackableBin、PizzaShovel 现在能拼，已经打开。
+- 以前朝向躺着或斜着的 14 个（DisplayShelf、DiscRack、SlantedTray……）已经摆正。大部分靠算法自己判断（图纸正着画的墙板、矮的一边朝前），
+  11 个猜不准的按照片定了朝向，写在 `model3d.STAND`。
+- 板件清单补全了 28 个模型漏掉的板，所以 MagazineFile、WallSlottedHolder、PhoneHolder 这些的板数和以前不一样。

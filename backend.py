@@ -902,6 +902,31 @@ class Api:
         except Exception as exc:
             return {"error": f"校验失败：{exc}"}
 
+    def solve_assembly(self, token: str, sketches: dict[str, Any] | None = None, ids: list[str] | None = None, wide: int = 0) -> dict[str, Any]:
+        """自动拼装（自由设计、导入的图纸）：只看板件轮廓，自己认卡榫、摸索怎么拼。wide：要对照照片，多给几种拼法。"""
+        cached = _MODEL_CACHE.get(token)
+        if cached is None:
+            return {"error": "模型已过期，请重新生成 3D 模型"}
+        parts, t = cached
+        try:
+            import sketch2d
+            parts = model3d.parts_with_sketches(parts, sketches)
+            return model3d.free_assembly([{**p, "lines": sketch2d.open_cuts((sketches or {}).get(p.get("id"))) or p.get("lines")} for p in parts], t, ids, int(wide or 0))
+        except Exception as exc:
+            return {"error": f"自动拼装失败：{exc}"}
+
+    def assembly_steps(self, token: str, poses: dict[str, list[float]] | None = None, sketches: dict[str, Any] | None = None,
+                       ids: list[str] | None = None) -> dict[str, Any]:
+        """装配顺序：先放哪块，后面每块从哪个方向装进去；直线移动装不进去的板也报出来。"""
+        cached = _MODEL_CACHE.get(token)
+        if cached is None:
+            return {"error": "模型已过期，请重新生成 3D 模型"}
+        parts, t = cached
+        try:
+            return model3d.assembly_steps(model3d.parts_with_sketches(parts, sketches), t, poses or {}, ids)
+        except Exception as exc:
+            return {"error": f"装配顺序算不出来：{exc}"}
+
     def sketchforge_url(self) -> dict[str, Any]:
         """3D 编辑器（SketchForge）地址；首次调用时启动本地静态服务器."""
         try:

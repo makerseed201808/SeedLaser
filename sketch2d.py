@@ -175,6 +175,11 @@ def geometry_3d(sketch: dict) -> dict | None:
     }
 
 
+def open_cuts(sketch: dict | None) -> list:
+    """没闭合的切割线（活铰链的切缝、单独的一刀）：认「这块板要弯」用。"""
+    return [pts for item in (sketch or {}).get("items") or [] if item.get("mode", "cut") == "cut" for pts, closed in item_polylines(item) if not closed]
+
+
 # ------------------------------------------------------------------ 导出
 
 def cut_polylines(sketch: dict, burn: float = 0.0) -> list[tuple[list, bool, bool]]:

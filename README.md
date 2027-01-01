@@ -167,7 +167,9 @@ SeedLaser/
 ├── sketch2d.py                二维几何：曲线展平、实体判定、偏移、文字排版、描摹，导出时的补偿 / 水口 / 共边
 ├── freedesign.py              自由设计（FreeDesign 生成器）：按画板位置或排版（天际线）导出、3D 用的板件列表
 ├── model3d.py                 快速建模的板件 → 3D、自动装配、干涉 / 咬合检查、字体
-├── assembly.py                按卡榫边配对的自动装配（凸齿边 ↔ 凹齿边 / 插孔）
+├── assembler.py               通用自动装配：只看板件轮廓，自己认卡榫、自己摸索怎么拼（见 docs/assembly-algorithm.md）
+├── assembly_pairs.py          Boxes 模型「哪条边配哪条边」的对照表（脚本生成，不要手改）
+├── assembly_path.py           装配顺序：先放哪块，后面每块从哪个方向装进去
 ├── dxfout.py                  内置 DXF 导出（SVG → DXF R12，按图层）
 ├── codes2d.py                 二维码 / 条形码（Code 128）轮廓
 ├── web/                       前端
@@ -178,6 +180,7 @@ SeedLaser/
 │   ├── sketch-import.js       DXF 解析、图片二值化（描摹）
 │   ├── library/               图库内置件（builtin.json，由 scripts/make_library.py 生成）
 │   ├── fit-calc.js            卡榫测试样的换算
+│   ├── photo-match.js         照着实物图拼：抠图、认角度、挑出照片里的那种拼法
 │   ├── dev-bridge.js          浏览器调试时模拟 pywebview
 │   └── vendor/                paper.js、three.js
 ├── web_sketchforge/           内嵌 3D 编辑器（SketchForge-3D 构建产物，AGPL-3.0）
@@ -192,6 +195,8 @@ SeedLaser/
 │   ├── fetch_boxes_assets.py  下载上游作品照片和翻译
 │   ├── make_boxes_mirror.sh   离线镜像
 │   ├── make_library.py        生成图库内置件
+│   ├── assembly_survey.py     全部模型的自动装配普查（生成 docs/assembly-survey.md）
+│   ├── assembly_lab/          自动装配的出题、考试、拟合权重、学配对表（开发用）
 │   ├── push_github.command    手动推送到 GitHub（分支 + 版本标签）
 │   ├── setup_autopush.command 安装 Mac 后台自动推送
 │   └── autopush.sh            自动推送脚本（由上一个脚本安装，不用手动运行）

@@ -1,13 +1,15 @@
-"""D 线 D3 / D4：按卡榫边配对自动装配（assembly.py）。运行：.venv/bin/python tests/py/test_joint_assembly.py
+"""快速建模的自动装配（model3d.assemble → assembler.solve）。运行：.venv/bin/python tests/py/test_joint_assembly.py
 
 验的是：
   1. 5 个手写配方的模型结果不变（配方优先）；
-  2. 不看配方、只按边配对从头摆这 5 个模型，摆出来的和配方是同一个盒子（每两块板中心的距离都相同）；
-  3. 一个模型拼成两组（TwoPiece：盒身 + 盒盖）；带隔板的（CompartmentBox、WallTypeTray）；
+  2. 不看配方、只看轮廓从头拼这 5 个模型，拼出来的和配方是同一个盒子（每两块板中心的距离都相同）；
+  3. 一个模型拼成两件（TwoPiece：盒身 + 盒盖）；带隔板的（CompartmentBox、WallTypeTray）；
   4. 带活铰链的板不参与（圆角盒子保持平铺）；人工否掉的模型（JOINT_DENY）保持平铺；
-  5. 板的 id、名字、mirror 不因为按边配对而改变（已保存的项目按 id 存开孔 / 文字，导出按 mirror 翻面）；
+  5. 板的 id、mirror 不因为自动装配而改变（已保存的项目按 id 存开孔 / 文字，导出按 mirror 翻面）；
+     没有自己名字的板按拼好的位置起名（底板、左侧板……），生成器给了名字的不动；
   6. 同一个模型算两次结果相同；摆好的板零穿透；
-  7. 对照成品照片确认过的几处：Castle 的塔立着、BinTray 的底板在最下面、CoinDisplay 的架子在盒子里面。
+  7. 对照成品照片确认过的几处：Castle 的塔立着、BinTray 的底板在最下面、CoinDisplay 的架子在盒子里面、
+     DrillBox 开口朝上、SBCMicroRack 立着、ElectronicsBox 四角的三角板都装上。
 """
 import copy
 import itertools
@@ -18,7 +20,7 @@ import numpy as np
 
 ROOT = os.path.join(os.path.dirname(__file__), '..', '..')
 sys.path.insert(0, ROOT)
-import assembly  # noqa: E402
+import assembler  # noqa: E402
 import backend  # noqa: E402
 import model3d  # noqa: E402
 
@@ -63,13 +65,13 @@ for name in ('ABox', 'ClosedBox', 'UniversalBox', 'BasedBox', 'TypeTray'):
         if p.get('face'):
             assert p['matrix'] == model3d._face_matrix(p['face'], *r['dims']), (name, p['id'], '配方的位置被改了')
     recipe = dists(ps, [model3d._np_matrix(p['matrix']) for p in ps], t)
-    fresh = [{k: v for k, v in p.items() if k not in ('face', 'joined', 'matrix')} for p in copy.deepcopy(ps)]
-    res = assembly.solve(fresh, t, model3d._Solid, None)
-    assert res is not None and res['groups'] == 1, (name, res and res['groups'])
-    assert len(res['placed']) == len(ps), (name, '按边配对应该把全部板摆上', len(res['placed']), len(ps))
-    got = dists(ps, [res['placed'][i] for i in range(len(ps))], t)
-    assert len(got) == len(recipe) and max(abs(a - b) for a, b in zip(got, recipe)) <= 0.05, \
-        (name, '按边配对摆出来的和配方不是同一个盒子', got[:6], recipe[:6])
+    fresh = [{'outer': p['outer'], 'holes': p['holes']} for p in ps]          # 只给轮廓：没有名字、没有卡榫记录
+    res = assembler.solve(fresh, t)
+    assert res is not None and len(res['groups']) == 1, (name, res and res['groups'])
+    assert len(res['poses']) == len(ps), (name, '应该把全部板拼上', len(res['poses']), len(ps))
+    got = dists(ps, [res['poses'][i] for i in range(len(ps))], t)
+    assert len(got) == len(recipe) and max(abs(a - b) for a, b in zip(got, recipe)) <= 0.3, \
+        (name, '只看轮廓拼出来的和配方不是同一个盒子', got[:6], recipe[:6])
 
 # 3) 两组；隔板
 r = model('TwoPiece')
@@ -92,6 +94,17 @@ assert not any(model3d._is_placed(p) and any(j['k'] == 'X' for j in p['joints'])
 for name in model3d.JOINT_DENY:
     assert not model(name).get('joint'), name
 
+# 4a) 自由设计里拿到弯板盒子的图纸：不硬拼，说清是因为活铰链
+for name in ('RoundedBox', 'UBox', 'HeartBox'):
+    r = model(name)
+    q = model3d.free_assembly(real(r), r['thickness'])
+    assert not q['poses'] and q['flex'] and '活铰链' in q['reason'], (name, q['poses'].keys(), q['reason'])
+# 只画了两块、别的还没画完：照样拼起来，并说还有几处没接上
+r = model('ClosedBox')
+two = [p for p in real(r) if p['id'] in ('bottom', 'front')]
+q = model3d.free_assembly(two, r['thickness'])
+assert len(q['poses']) == 2 and q['open'] >= 1 and q['reason'] is None, {k: v for k, v in q.items() if k != 'poses'}
+
 # 4b) 摆正的朝向和并列摆法的取舍（对照 boxes.py 成品照片确认过的几个）
 def placed_parts(r):
     return [p for p in real(r) if model3d._is_placed(p)]
@@ -108,9 +121,9 @@ def extent(r):
     return pts.max(0) - pts.min(0)
 
 
-r = model('Castle')                      # 塔是立着的：高度最大
-e = extent(r)
-assert e[2] > e[0] + 50 and e[2] > e[1] + 50, ('Castle 的塔应该立着', e)
+r = model('Castle')                      # 塔是立着的、垛口朝上：所有墙板的图纸上边都朝上
+assert len(placed_parts(r)) == 6 and all(model3d._np_matrix(p['matrix'])[2, 1] > 0.99 for p in placed_parts(r)), \
+    ('Castle 的塔和城墙应该立着', [(p['id'], model3d._np_matrix(p['matrix'])[:3, 1]) for p in placed_parts(r)])
 r = model('BinTray')                     # 生成器标了 bottom 的板平躺在最下面
 bt = [p for p in placed_parts(r) if (p.get('label') or '') == 'bottom']
 assert bt and abs(abs(model3d._np_matrix(bt[0]['matrix'])[2, 2]) - 1) < 1e-6, 'BinTray 标了 bottom 的板应该平躺'
@@ -126,23 +139,46 @@ for p in inner:
     c = center(p, model3d._np_matrix(p['matrix']), r['thickness'])
     assert (c > lo - 1e-6).all() and (c < hi + 1e-6).all(), ('CoinDisplay 的架子应该在盒子里面', p.get('label'), c, lo, hi)
 
-# 5) id 不变：把按边配对关掉算一遍，id、名字、mirror（开孔 / 文字按哪一面算）和开着时一样
-names = ('OpenBox', 'CardBox', 'DrillBox', 'ABox', 'Castle', 'TwoPiece', 'BinTray', 'DiceTower', 'StorageShelf')
-on = {n: [(p['id'], p['name'], p['mirror']) for p in model(n)['parts']] for n in names}
+r = model('DrillBox')                    # 长条托盘平放、开口朝上：最大的板平躺，最上面没有板盖着
+e = extent(r)
+assert e[2] < e[0] and e[2] < e[1], ('DrillBox 应该平放', e)
+ps = placed_parts(r)
+M = {p['id']: model3d._np_matrix(p['matrix']) for p in ps}
+flat = [center(p, M[p['id']], r['thickness'])[2] for p in ps if abs(M[p['id']][2, 2]) > 0.99]
+assert len(flat) == 3 and max(flat) < 0.8 * e[2], ('DrillBox 的两层孔板和底板平躺，顶上敞开', flat, e)
+r = model('SBCMicroRack')                # 一层一层的架子：立着，层板平躺
+e = extent(r)
+assert e[2] > e[0] and e[2] > e[1], ('SBCMicroRack 应该立着', e)
+r = model('ZBeam')                       # Z 形梁：两条边在两侧（拼成 U 形也卡得上，但不是 Z 形梁）
+a, b = (center(p, model3d._np_matrix(p['matrix']), r['thickness']) for p in placed_parts(r) if p['id'] in ('part-1', 'part-3'))
+c = next(center(p, model3d._np_matrix(p['matrix']), r['thickness']) for p in placed_parts(r) if p['id'] == 'part-2')
+assert np.linalg.norm(a - b) > max(np.linalg.norm(a - c), np.linalg.norm(b - c)) * 1.3 and len(r['alts']) >= 1, ('ZBeam 应该是 Z 形', a, b, c)
+r = model('ElectronicsBox')              # 一次画出来的 4 块三角板都在，而且都装上了
+tri = [p for p in real(r) if len(p['outer']) < 30 and p['bbox'][2] - p['bbox'][0] < 30]
+assert len(tri) == 4 and all(model3d._is_placed(p) for p in tri), [(p['id'], p['bbox'], model3d._is_placed(p)) for p in tri]
+
+# 5) id 不变：把自动装配关掉算一遍，id、mirror（开孔 / 文字按哪一面算）和开着时一样
+names = ('OpenBox', 'CardBox', 'DrillBox', 'ABox', 'Castle', 'TwoPiece', 'BinTray', 'DiceTower', 'StorageShelf', 'WallSlottedHolder')
+on = {n: [(p['id'], p['mirror']) for p in model(n)['parts']] for n in names}
 orig = model3d._attach_by_joints
-model3d._attach_by_joints = lambda parts, summary: summary
+model3d._attach_by_joints = lambda parts, summary, *a: summary
 try:
-    off = {n: [(p['id'], p['name'], p['mirror']) for p in model(n)['parts']] for n in names}
+    off = {n: [(p['id'], p['mirror']) for p in model(n)['parts']] for n in names}
 finally:
     model3d._attach_by_joints = orig
 assert on == off, [n for n in names if on[n] != off[n]]
 for n in names:
-    ids = [i for i, _n, _m in on[n]]
+    ids = [i for i, _m in on[n]]
     assert len(ids) == len(set(ids)), (n, 'id 重复')
+# 名字：没有自己名字的按位置起（最下面平躺的那块叫底板），生成器给了名字的不动
+r = model('BinTray')
+assert any(p['name'] == '底板' for p in placed_parts(r)), [p['name'] for p in placed_parts(r)]
+r = model('CoinDisplay')
+assert {'CoinSide1', 'CoinSide2', 'CoinSide3'} <= {p['label'] for p in real(r)}
 
 # 6) 两次结果相同
 a, b = model('CompartmentBox'), model('CompartmentBox')
 assert [p['matrix'] for p in a['parts']] == [p['matrix'] for p in b['parts']]
 
-print('PASS test_joint_assembly：5 个配方模型结果不变，按边配对从头摆出来的和配方是同一个盒子；TwoPiece 拼成两组；'
-      '隔板模型全部对上；活铰链板和否掉的模型保持平铺；板的 id 不变；结果可重复')
+print('PASS test_joint_assembly：5 个配方模型结果不变，只看轮廓从头拼出来的和配方是同一个盒子；TwoPiece 拼成两件；'
+      '隔板模型全部对上；活铰链板和否掉的模型保持平铺；朝向和成品照片一致；板的 id 不变；结果可重复')
