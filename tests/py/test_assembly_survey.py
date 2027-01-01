@@ -9,6 +9,7 @@
   并改了并列摆法的取舍和摆正朝向的规则：能拼 81 个，全部验收通过，36 个把全部板都拼上。
   2027-01-01 换成通用装配算法（assembler.py）、并把一次画好几块板的模型拆全（多认出 208 块板）之后：能拼 114 个，全部验收通过，
   63 个把全部板都拼上。
+  2027-01-01 加上弯板装配（assembly_bend.py）之后：能拼 122 个，全部验收通过，74 个把全部板都拼上。
 下面的下限比实测略低一点（换一台电脑 / 换 shapely 版本，个别模型可能差一两块板）；以后改装配算法，这三个数只能涨，不能跌
 （看过实物 / 照片确认摆错的模型加进 model3d.JOINT_DENY 时除外，要在这里写明）。"""
 import os
@@ -19,7 +20,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'scripts'))
 import assembly_survey as survey  # noqa: E402
 
-BASE_ASSEMBLED, BASE_OK, BASE_FULL = 110, 110, 60
+BASE_ASSEMBLED, BASE_OK, BASE_FULL = 118, 118, 71
 
 rows = survey.survey()
 s = survey.summary(rows)

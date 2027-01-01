@@ -890,15 +890,15 @@ class Api:
         return result
 
     def check_pose(self, token: str, poses: dict[str, list[float]],
-                   ids: list[str] | None = None, sketches: dict[str, Any] | None = None) -> dict[str, Any]:
-        """手动摆放后的实时校准：每块板与哪些板穿透 / 咬合（有二维草图的板用草图轮廓）."""
+                   ids: list[str] | None = None, sketches: dict[str, Any] | None = None, bends: dict[str, Any] | None = None) -> dict[str, Any]:
+        """手动摆放后的实时校准：每块板与哪些板穿透 / 咬合（有二维草图的板用草图轮廓；bends：弯板弯成什么样）."""
         cached = _MODEL_CACHE.get(token)
         if cached is None:
             return {"error": "模型已过期，请重新生成 3D 模型"}
         parts, t = cached
         try:
             parts = model3d.parts_with_sketches(parts, sketches)
-            return {"report": model3d.pose_report(parts, t, poses or {}, ids)}
+            return {"report": model3d.pose_report(parts, t, poses or {}, ids, bends)}
         except Exception as exc:
             return {"error": f"校验失败：{exc}"}
 
@@ -916,14 +916,14 @@ class Api:
             return {"error": f"自动拼装失败：{exc}"}
 
     def assembly_steps(self, token: str, poses: dict[str, list[float]] | None = None, sketches: dict[str, Any] | None = None,
-                       ids: list[str] | None = None) -> dict[str, Any]:
+                       ids: list[str] | None = None, bends: dict[str, Any] | None = None) -> dict[str, Any]:
         """装配顺序：先放哪块，后面每块从哪个方向装进去；直线移动装不进去的板也报出来。"""
         cached = _MODEL_CACHE.get(token)
         if cached is None:
             return {"error": "模型已过期，请重新生成 3D 模型"}
         parts, t = cached
         try:
-            return model3d.assembly_steps(model3d.parts_with_sketches(parts, sketches), t, poses or {}, ids)
+            return model3d.assembly_steps(model3d.parts_with_sketches(parts, sketches), t, poses or {}, ids, bends)
         except Exception as exc:
             return {"error": f"装配顺序算不出来：{exc}"}
 

@@ -4,7 +4,7 @@
   1. 5 个手写配方的模型结果不变（配方优先）；
   2. 不看配方、只看轮廓从头拼这 5 个模型，拼出来的和配方是同一个盒子（每两块板中心的距离都相同）；
   3. 一个模型拼成两件（TwoPiece：盒身 + 盒盖）；带隔板的（CompartmentBox、WallTypeTray）；
-  4. 带活铰链的板不参与（圆角盒子保持平铺）；人工否掉的模型（JOINT_DENY）保持平铺；
+  4. 带活铰链的板弯起来装（细节在 test_bend）；没有圆角可以贴的弯板（BreadBox 的卷帘门）不硬摆；人工否掉的模型（JOINT_DENY）保持平铺；
   5. 板的 id、mirror 不因为自动装配而改变（已保存的项目按 id 存开孔 / 文字，导出按 mirror 翻面）；
      没有自己名字的板按拼好的位置起名（底板、左侧板……），生成器给了名字的不动；
   6. 同一个模型算两次结果相同；摆好的板零穿透；
@@ -88,17 +88,20 @@ for name, n in (('CompartmentBox', 9), ('WallTypeTray', 9), ('SmallPartsTray2', 
 # 4) 活铰链；人工否掉的
 for name in ('RoundedBox', 'FlexBox', 'UBox'):
     r = model(name)
-    assert not r['assembled'], (name, '带活铰链的盒子现在应该保持平铺')
+    assert r['assembled'] and r['placed'] == 3 and sum(bool(p.get('bend')) for p in real(r)) == 1, (name, '带活铰链的侧壁应该弯起来装')
 r = model('BreadBox')
-assert not any(model3d._is_placed(p) and any(j['k'] == 'X' for j in p['joints']) for p in real(r)), '带活铰链的板不能摆上'
+assert r['assembled'] and not any(model3d._is_placed(p) and any(j['k'] == 'X' for j in p['joints']) for p in real(r)), '卷帘门没有卡榫，不能硬摆上'
 for name in model3d.JOINT_DENY:
     assert not model(name).get('joint'), name
 
-# 4a) 自由设计里拿到弯板盒子的图纸：不硬拼，说清是因为活铰链
+# 4a) 自由设计里拿到弯板盒子的图纸：一样弯起来装；少了端板就不硬拼，说清是因为活铰链
 for name in ('RoundedBox', 'UBox', 'HeartBox'):
     r = model(name)
     q = model3d.free_assembly(real(r), r['thickness'])
-    assert not q['poses'] and q['flex'] and '活铰链' in q['reason'], (name, q['poses'].keys(), q['reason'])
+    assert len(q['poses']) == len(real(r)) and q['bends'] and q['reason'] is None, (name, q['poses'].keys(), q['reason'])
+r = model('HeartBox')
+q = model3d.free_assembly([p for p in real(r) if p.get('bend')], r['thickness'])
+assert not q['poses'] and len(q['flex']) == 2 and '活铰链' in q['reason'], (q['poses'].keys(), q['reason'])
 # 只画了两块、别的还没画完：照样拼起来，并说还有几处没接上
 r = model('ClosedBox')
 two = [p for p in real(r) if p['id'] in ('bottom', 'front')]
@@ -181,4 +184,4 @@ a, b = model('CompartmentBox'), model('CompartmentBox')
 assert [p['matrix'] for p in a['parts']] == [p['matrix'] for p in b['parts']]
 
 print('PASS test_joint_assembly：5 个配方模型结果不变，只看轮廓从头拼出来的和配方是同一个盒子；TwoPiece 拼成两件；'
-      '隔板模型全部对上；活铰链板和否掉的模型保持平铺；朝向和成品照片一致；板的 id 不变；结果可重复')
+      '隔板模型全部对上；活铰链板弯起来装，否掉的模型保持平铺；朝向和成品照片一致；板的 id 不变；结果可重复')

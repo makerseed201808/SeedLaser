@@ -100,6 +100,7 @@ SeedLaser/（Mac 上的文件夹名仍是 SeedBoxes）
 ├── model3d.py              快速建模的 3D 模型 / 自动装配 / 干涉检查 / 字体（见上节）
 ├── assembler.py            通用自动装配（D 线）：只看轮廓认卡榫、摸索怎么拼，由 model3d.assemble / free_assembly 调用（算法和成绩见 docs/assembly-algorithm.md）
 ├── assembly_pairs.py       Boxes 模型的配对表，scripts/assembly_lab/learn_pairs.py 生成，不要手改
+├── assembly_bend.py        弯板（活铰链）：沿端板的圆角弯起来，再把别的板交给 assembler 接上；由 model3d._solve_cached 调用
 ├── assembly_path.py        装配顺序（逐块拆下来再倒过来），由 model3d.assembly_steps 调用
 ├── sketch2d.py             二维草图 → 导出图纸 / 3D 几何（展平、实体判定、补偿、水口、共边、文字排版、描摹）
 ├── freedesign.py           自由设计（FreeDesign 生成器）：按画板位置或排版导出、3D 用的板件列表
@@ -111,6 +112,7 @@ SeedLaser/（Mac 上的文件夹名仍是 SeedBoxes）
 │   ├── sketch2d.js         二维画板（paper.js）：工具、属性面板、板件识别、连接、图库、造物……
 │   ├── sketch-import.js    DXF 解析、图片二值化（描摹）
 │   ├── fit-calc.js         卡榫测试样的换算
+│   ├── bend3d.js           弯好的板在 3D 里的形状（纯函数，前端和 node 测试共用）
 │   ├── photo-match.js      照着实物图拼（纯函数，前端和 node 测试共用）
 │   ├── dev-bridge.js       浏览器调试桥（?dev=1 时生效）
 │   ├── library/builtin.json   图库内置件（scripts/make_library.py 生成）
@@ -152,8 +154,11 @@ SeedLaser/（Mac 上的文件夹名仍是 SeedBoxes）
 - **通用自动装配（D 线，`assembler.py`）**：只用板件轮廓和板厚，不用任何记录。`solve(parts, t, hint, seeds, strict, wide)`：`hint` = 配对表，`seeds` = 已经摆好不许动的板，`strict` = 自己的卡榫没接上一半以上的板不算装好（快速建模用 0.51，自由设计不用——可能只画了几块），`wide` = 多给几种拼法（照片模式）。**「能咬合」和「拼对」是两回事**：同一套板常有几种拼法都卡得上，`alts` 列出来，界面上「换一种拼法」。摆错的 Boxes 模型加进 `model3d.JOINT_DENY`，朝向猜不准的加进 `model3d.STAND`（哪块板的图纸哪个方向朝上）
   - 改算法后：跑 `scripts/assembly_lab/exam.py`、`boxes_exam.py`（能咬合、拼对分开报）、`scripts/assembly_survey.py --write`，再对照成品照片看一遍（`docs/assembly-photo-review.md`）；板件数变了要重新跑 `learn_pairs.py`
   - 轮廓点很多的板（OrganPipe 上千个点）要分批算，一次全算会用几个 GB 内存（`pair_eval_many`）
-- **一次画几块板的模型**：boxes 的 Part 是按画的先后分的，和板不一一对应。`Recorder._regroup` 按「一条线落在哪块板里就归哪块板」重新分：一次 move 画好几块的拆开（id 是「原 id-2、-3……」，排在最后，原有 id 不变），画到一半插进去的别的板不会带走侧板的插孔。只改分组，不改线条和位置
+- **一次画几块板的模型**：boxes 的 Part 是按画的先后分的，和板不一一对应。`Recorder._regroup` 按「一条线落在哪块板里就归哪块板」重新分：一次 move 画好几块的拆开（id 是「原 id-2、-3……」，排在最后，原有 id 不变），画到一半插进去的别的板不会带走侧板的插孔。一圈轮廓分几截画的（h 边的圆角板、餐具篮）先首尾相接连回一圈再认（`_join_open`）。只改分组，不改线条和位置
 - **卡榫记录**：`model3d.Recorder` 在生成时记下每块板的指接卡榫，放在 `part["joints"]`（名义坐标）：`f` 凸齿边、`F` 凹齿边、`h` 一排插孔的中线、`X` 活铰链段。记录靠在 `FingerJointEdge` / `FingerHoles` / `FlexEdge` 的 `__call__` 上套一层（`_install_edge_hooks`，类级别；没有 Recorder 时原样调用，`tests/py/test_joint_record.py` 验证导出的图逐字节不变）。现在只用来判断活铰链，D9 会用到
+- **弯板（活铰链，`assembly_bend.py`）**：切缝之间的直段是「硬段」，当成一块块平板；端板轮廓上的圆弧是「软段」要贴的路。结果多一个 `bends`：`{板: {axis, s, m}}`——沿 `axis` 方向一串横截面 `s` 各自相对整块板 pose 的 4×4 `m`，两个横截面之间线性过渡。快速建模放在 `part["bend"]`，自由设计存在 `project.bends[id]`（没有 pose 的板一律当平的）；前端 `bendOf(p)` 取用，改了摆放后调 `view.repose(p)`（弯法变了会重做这块板的网格）。`pose_report`、`assembly_steps` 都要把 `bends` 传进去。穿透只查硬段
+  - 只有切缝、没有生成器记录时，软段的头尾估计得有零点几毫米出入，用卡榫反推校准（`_calibrate`）
+  - 改算法后跑 `scripts/assembly_lab/bend_exam.py`（加 `--bare` 当成导入的图纸）
 - **照着实物图拼**（web/photo-match.js，workshop.js 的 `photoAssemble`）：后端给出几种拼法，前端抠图 → 每种拼法 1440 个方向粗找 → 精修 → 挑最像的；`lead`（第一比第二多几分）≥ 0.1 才说「照片里的是这一种」；轮廓重合 < 0.9 时照片不算数。CSP 不让用 blob: 图片，读文件用 FileReader
 - **手动摆放**（workshop.js 的 `Poser`，交互参考 Tinkercad / SketchForge，代码自写）：位置存 `W.project.poses[id]`（16 位列主序矩阵，boxes 世界坐标），只影响 3D、不影响导出；`get_model` 返回 `token`，后端缓存几何，`check_pose(token, poses, ids)` 用 `pose_report` 返回每块板的穿透 / 接触；`?dev=1` 下有 `window.__seedDebug` 供自动化测试
 - **二维草图**（web/sketch2d.js + sketch2d.py，paper.js）：`project.sketches[part id] = {base, items:[{id, mode: cut|engrave|score, role?: 'outline', locked?, text?, paths:[{closed, segs:[[x,y,inx,iny,outx,outy]]}]}]}`，「从外面看」坐标、y 向上；有草图的板导出时整块替换（切割闭合路径成实体：**只有完全落在另一个轮廓里、边界不相交的才是孔，交叉的轮廓取并集**——sketch2d.cut_solid 与前端 SketchEditor.loopDepths 规则一致；按 burn 外扩），3D（buildSketchPart）和 check_pose(…, sketches) 都用草图轮廓；旧的 edits 在打开编辑器时迁移进草图；草图和原图一样时不保存；`base` 是原始轮廓签名，参数改后提示。编辑器打开时把 3D 画布挪进右下角预览框（attachView）

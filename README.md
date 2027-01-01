@@ -169,6 +169,7 @@ SeedLaser/
 ├── model3d.py                 快速建模的板件 → 3D、自动装配、干涉 / 咬合检查、字体
 ├── assembler.py               通用自动装配：只看板件轮廓，自己认卡榫、自己摸索怎么拼（见 docs/assembly-algorithm.md）
 ├── assembly_pairs.py          Boxes 模型「哪条边配哪条边」的对照表（脚本生成，不要手改）
+├── assembly_bend.py           弯板：带活铰链的板沿端板的圆角弯起来装
 ├── assembly_path.py           装配顺序：先放哪块，后面每块从哪个方向装进去
 ├── dxfout.py                  内置 DXF 导出（SVG → DXF R12，按图层）
 ├── codes2d.py                 二维码 / 条形码（Code 128）轮廓
@@ -180,6 +181,7 @@ SeedLaser/
 │   ├── sketch-import.js       DXF 解析、图片二值化（描摹）
 │   ├── library/               图库内置件（builtin.json，由 scripts/make_library.py 生成）
 │   ├── fit-calc.js            卡榫测试样的换算
+│   ├── bend3d.js              弯好的板（活铰链）在 3D 里的形状
 │   ├── photo-match.js         照着实物图拼：抠图、认角度、挑出照片里的那种拼法
 │   ├── dev-bridge.js          浏览器调试时模拟 pywebview
 │   └── vendor/                paper.js、three.js

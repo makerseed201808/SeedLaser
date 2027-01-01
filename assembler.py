@@ -1785,8 +1785,8 @@ def settle(model: Model, s: State) -> State:
     return n
 
 
-def _upright(plates, poses: dict[int, np.ndarray], labels: list[str]) -> dict[int, np.ndarray]:
-    """给整组找一个「正着放」的朝向。在 6 个轴向里选「上」，按分数：
+def _upright(plates, poses: dict[int, np.ndarray], labels: list[str], up=None, mute=()) -> dict[int, np.ndarray]:
+    """给整组找一个「正着放」的朝向。up：只许这几个方向朝上；mute：这几块板图纸的 y 方向不算数。在 6 个轴向里选「上」，按分数：
       1. 立着的板在图纸上是不是正着画的（图纸的 y 方向大多就是「上」，按面积加权）；
       2. 最下面有一块平躺的板当底；顶上没有板（开口朝上）再加一点；
       3. 没有任何一块板的板面朝着这个方向（塔、管子），立起来；
@@ -1804,6 +1804,7 @@ def _upright(plates, poses: dict[int, np.ndarray], labels: list[str]) -> dict[in
     A = np.eye(4)
     A[:3, :3] = poses[big][:3, :3].T
     poses = {i: A @ M for i, M in poses.items()}
+    up = None if up is None else [A[:3, :3] @ v for v in up]
     mid = {i: (M @ np.c_[plates[i].V, np.full(len(plates[i].V), plates[i].t / 2), np.ones(len(plates[i].V))].T)[:3] for i, M in poses.items()}
     pts = np.concatenate(list(mid.values()), axis=1)
     lo, hi = pts.min(1), pts.max(1)
@@ -1812,7 +1813,9 @@ def _upright(plates, poses: dict[int, np.ndarray], labels: list[str]) -> dict[in
     best = None
     for axis in range(3):
         for sign in (-1.0, 1.0):                              # sign：「下」在这个轴的哪一头
-            vote = sum(area[i] * float(-sign * M[axis, 1]) for i, M in poses.items() if abs(M[axis, 2]) < 0.1)
+            if up is not None and not any(-sign * v[axis] > 0.9 for v in up):
+                continue
+            vote = sum(area[i] * float(-sign * M[axis, 1]) for i, M in poses.items() if abs(M[axis, 2]) < 0.1 and i not in mute)
 
             def cover(side: float) -> float:
                 edge = lo[axis] if side < 0 else hi[axis]

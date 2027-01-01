@@ -123,7 +123,7 @@ hiddenimports = list({
     'dxfout',
     'codes2d',
     'assembler',
-    'assembly_path',
+    'assembly_path', 'assembly_bend',
     'assembly_pairs',
     # 关键子模块（boxes/__init__.py 直接 import 的）
     'shapely',

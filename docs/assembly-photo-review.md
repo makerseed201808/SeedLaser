@@ -12,18 +12,20 @@
 - 照片里的实物用的参数和默认参数不一定一样（长宽高、格子数、层数），这种差别不算不一致。
 - 只有 5 个手写配方的模型有程序上的逐块核对（`tests/py/test_joint_assembly.py`）；另有 197 道随机参数的题用配方当标准答案，见 `docs/assembly-algorithm.md`。
 
-## 全部板都拼上，和照片一致（59 个）
+## 全部板都拼上，和照片一致（69 个）
 
 ABox、AngledBox、BasedBox、BinTray、BirdHouse、BookHolder、BrickSorter、CardHolder、Castle、ClosedBox、CompartmentBox（盒身 + 盖）、Console、
-Desksign、DiceBox（两半）、DiceTower、DiscRack、DisplayCase、DisplayShelf、DrillBox、EuroRackSkiff、Hook、IntegratedHingeBox（盒身 + 盖）、
+Desksign、DiceBox（两半）、DiceTower、DiscRack、DisplayCase、DisplayShelf、DoubleFlexDoorBox、DrillBox、EuroRackSkiff、FlexBox、FlexBox2、FlexBox3、
+FlexBox4、FlexBox5、HeartBox、Hook、IntegratedHingeBox（盒身 + 盖）、
 KeyHolder、LBeam、LaptopStand、MagazineFile、NotesHolder、OpenBox、PhoneHolder、PirateChest（箱身 + 盖）、RegularBox、RegularStarBox（两半）、
-SBCMicroRack、SlantedTray、SlidingDrawer（抽屉 + 外壳）、SmallPartsTray2、SpicesRack、Spool、StorageRack、StorageShelf、Tetris、TrayInsert、
-TwoPiece（盒身 + 盒盖）、TypeTray、UnevenHeightBox（盒身 + 斜口盖）、UniversalBox、WallCaliper、WallConsole、WallDrillBox、WallHopper、
+RoundedBox、SBCMicroRack、Shoe、SlantedTray、SlidingDrawer（抽屉 + 外壳）、SmallPartsTray2、SpicesRack、Spool、StorageRack、StorageShelf、Tetris、TrayInsert、
+TwoPiece（盒身 + 盒盖）、TypeTray、UBox（照片是倒扣着拍的）、UnevenHeightBox（盒身 + 斜口盖）、UniversalBox、WallCaliper、WallConsole、WallDrillBox、WallHopper、
 WallPinRow、WallPlaneHolder、WallPliersHolder、WallRack、WallSlottedHolder、WallStairs、WallTypeTray、WallWrenchHolder、ZBeam。
 
-## 拼上了一部分，这部分和照片对得上，其余的板平放在旁边（44 个）
+## 拼上了一部分，这部分和照片对得上，其余的板平放在旁边（41 个）
 
-- 剩下的是弯板（活铰链），还不会弯：BreadBox、ShutterBox、FlexBox2、FlexBox3、FlexBox4、Shoe。
+- 剩下的是在滑槽里滑动的卷帘门和胶粘的导轨，没有卡榫：BreadBox、ShutterBox。
+- 剩下的是锁扣上叠起来的小片，没有卡榫：FlexBook（13 块里 6 块）。
 - 剩下的板上没有卡榫（标签、垫片、旋钮、齿轮、螺丝固定的盖子、活动隔板、斜坡板）：CanStorage、CardBox、Dispenser、DividerTray、ElectronicsBox、
   FatBallDispenser、FilamentSpool、GearBox、GridfinityBase、GridfinityDrillBox、HingeBox、LaserClamp、MakitaPowerSupply、Matrix、OttoBody、
   OttoLegs、PaintStorage、PizzaShovel、Rack19Box、RackBox、RollHolder、RoyalGame、Shadowbox、SideHingeBox、SmallPartsTray、StackableBin、
@@ -37,9 +39,9 @@ WallPinRow、WallPlaneHolder、WallPliersHolder、WallRack、WallSlottedHolder�
 - AngledCutJig：前面的小挡板单独成了一件，照片里是接在主体上的。
 - WallChiselHolder：撑板都插在背板上了，顶板没接上——上游把 9 个插孔画到了板外面。
 
-## 上游没有照片，没法核对（9 个）
+## 上游没有照片，没法核对（10 个）
 
-DinRailBox、Keypad、NemaMount、OrganPipe、PoleHook、Rack10Box、Rack19HalfWidth、SevenSegmentClock、TriangleLamp。
+DinRailBox、Keypad、NemaMount、OrganPipe、PoleHook、Rack10Box、Rack19HalfWidth、RoundedRegularBox、SevenSegmentClock、TriangleLamp。
 其中 Keypad 的底板装不上：上游把底板的齿画成 6 mm 一格，侧板是 12.5 mm 一格，对不上。
 
 ## 看过不对，关掉自动装配（保持平铺，6 个）
@@ -47,7 +49,8 @@ DinRailBox、Keypad、NemaMount、OrganPipe、PoleHook、Rack10Box、Rack19HalfW
 - Arcade、AirPurifier：大半块板没装对地方。
 - CarbonFilter：124 块板只拼出几段散件。
 - Rotary：55 块只拼出几段零散的条。
-- FlexBox5：两块端板要靠弯起来的侧壁隔开，现在直接插在一起。
+- Silverware（餐具篮）：上游图纸里侧壁的插孔低了 3 mm（画侧壁的 `surroundingWall` 没算底边插孔那一条的宽度），中间的隔板插不进去。
+  **切出来也会装不上**，要用的话先在二维画板里把侧壁上的插孔往上挪 3 mm（没有实际切过）。
 - SevenSegmentPattern：是一组孔的图案，不是盒子。
 
 名单在 `model3d.JOINT_DENY`。

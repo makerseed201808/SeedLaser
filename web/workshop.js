@@ -6,6 +6,7 @@ import { OrbitControls } from './vendor/three/OrbitControls.js';
 import { SketchEditor, sketchPolys, flattenPath } from './sketch2d.js';
 import { FIT_SQ, FIT_STEPS, FIT_LADDER, ladderSlots, fitResult, stepLabel } from './fit-calc.js';
 import { readPhoto, matchPhoto, applyView, photoCamera } from './photo-match.js';
+import { Bend, bentSolid, bentEdges, bentFace, bentLines, bentFrame, flipBend } from './bend3d.js';
 
 const api = () => window.pywebview.api;
 const $ = (s) => document.querySelector(s);
@@ -28,11 +29,18 @@ const W = {
   pose: { on: false, report: null, undo: [], redo: [], snap: 1 },
 };
 
-function freshProject() { return { disabled: [], edits: {}, poses: {}, sketches: {}, free: null }; }
+function freshProject() { return { disabled: [], edits: {}, poses: {}, bends: {}, sketches: {}, free: null }; }
 const isFree = () => W.name === 'FreeDesign';
 
 // 板件当前摆放矩阵：手动摆放过的优先
 function poseOf(p) { return (W.project.poses && W.project.poses[p.id]) || p.matrix; }
+// 弯板（活铰链）弯成什么样（弯法见 bend3d.js）：快速建模的跟着板件来；自由设计拼装后存在 project.bends 里，平铺（没有摆放位置）时就是平的
+function bendOf(p) {
+  if (!isFree()) return p.bend || null;
+  return (W.project.poses && W.project.poses[p.id] && W.project.bends && W.project.bends[p.id]) || null;
+}
+// 传给后端检查穿透、算装配顺序用：{ 板件 id: 弯法 }
+function bendsNow() { return Object.fromEntries(W.model.parts.map((p) => [p.id, bendOf(p)]).filter(([, b]) => b)); }
 let uidCounter = 0;
 const newId = () => 'e' + Date.now().toString(36) + (uidCounter++).toString(36);
 
@@ -238,6 +246,7 @@ class View3D {
         new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.85 }));
       mesh.position.set((ax + bx) / 2, (ay + by) / 2, t / 2);
       mesh.rotation.z = Math.atan2(by - ay, bx - ax);
+      if (o.bend) mesh.applyMatrix4(new THREE.Matrix4().fromArray(bentFrame(new Bend(o.bend), (ax + bx) / 2, (ay + by) / 2)));
       mesh.userData.highlight = true;
       o.group.add(mesh);
       this.hl.push({ group: o.group, mesh });
@@ -276,6 +285,7 @@ class View3D {
     if (old) { this.root.remove(old.group); disposeTree(old.group); }
     const sk = sketchOf(p.id);
     if (sk) return this.buildSketchPart(p, t, i, sk);
+    const bend = bendOf(p);
     const shape = new THREE.Shape(p.outer.map(v2));
     p.holes.forEach((h) => shape.holes.push(new THREE.Path(h.map(v2))));
     const engr = [];
@@ -288,6 +298,7 @@ class View3D {
       }
     });
     let geo;
+    if (bend) return this.addBent(p, t, i, bend, [shape], engr, (p.lines || []).filter((l) => l.length > 1));
     try {
       geo = new THREE.ExtrudeGeometry(shape, { depth: t, bevelEnabled: false, curveSegments: 1, steps: 1 });
     } catch (e) {
@@ -331,6 +342,10 @@ class View3D {
       s.holes.forEach((h) => sh.holes.push(new THREE.Path(h.map(v2))));
       return sh;
     });
+    const bend = bendOf(p);
+    if (bend) {
+      return this.addBent(p, t, i, bend, shapes, nestContours(sp.engrave.map((pl) => toLocal(p, pl))), sp.open.map((pl) => toLocal(p, pl)), sp.lines.map((pl) => toLocal(p, pl)));
+    }
     const color = WOOD[i % WOOD.length];
     const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.85, metalness: 0, side: THREE.DoubleSide });
     let geo;
@@ -366,6 +381,66 @@ class View3D {
     group.matrix.fromArray(poseOf(p));
     this.root.add(group);
     this.objects.set(p.id, { group, mesh, edges, mat, color, part: p });
+  }
+
+  // 弯好的板（活铰链）：实体、轮廓线、雕刻、切缝都沿圆角卷起来。slits：切缝；marks：雕刻线
+  addBent(p, t, i, bend, shapes, engr, slits, marks) {
+    const B = new Bend(bend);
+    const solid = { position: [], normal: [] };
+    const edge = [];
+    const add = (to, from) => { for (let k = 0; k < from.length; k++) to.push(from[k]); };
+    shapes.forEach((sh) => {
+      const { rings, tris } = flatTriangles(sh);
+      const g = bentSolid(B, rings, tris, t);
+      add(solid.position, g.position);
+      add(solid.normal, g.normal);
+      add(edge, bentEdges(B, rings, t));
+    });
+    const color = WOOD[i % WOOD.length];
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.85, metalness: 0, side: THREE.DoubleSide });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(solid.position, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(solid.normal, 3));
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.userData.partId = p.id;
+    const lines = (pos, hex, opacity) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      return new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: hex, transparent: true, opacity }));
+    };
+    const edges = lines(edge, 0x7a5530, 0.55);
+    const group = new THREE.Group();
+    group.add(mesh, edges);
+    if (slits && slits.length) group.add(lines(bentLines(B, slits, t + 0.05).concat(bentLines(B, slits, -0.05)), 0x4a3018, 0.6));
+    if (marks && marks.length) group.add(lines(bentLines(B, marks, t + 0.05), 0x9d2bb5, 1));
+    if (engr && engr.length) {
+      const pos = [];
+      engr.forEach((s) => {
+        const sh = new THREE.Shape(s.outer.map(v2));
+        s.holes.forEach((h) => sh.holes.push(new THREE.Path(h.map(v2))));
+        add(pos, bentFace(B, flatTriangles(sh).tris, t + 0.05, false).position);
+      });
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      group.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: ENGRAVE_COLOR, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2 })));
+    }
+    group.matrixAutoUpdate = false;
+    group.matrix.fromArray(poseOf(p));
+    this.root.add(group);
+    this.objects.set(p.id, { group, mesh, edges, mat, color, part: p, bend });
+  }
+
+  // 板的摆放变了：挪到位；弯法也变了（平的弯起来、弯的摊平）就重新做这块板
+  repose(p) {
+    const o = this.objects.get(p.id);
+    if (!o) return;
+    if ((o.bend || null) !== bendOf(p) && JSON.stringify(o.bend || null) !== JSON.stringify(bendOf(p))) {
+      this.buildPart(p, W.model.thickness || 3, W.model.parts.indexOf(p));
+      if (this.hlList) this.setHighlight(this.hlList);
+      return;
+    }
+    o.group.matrix.fromArray(poseOf(p));
+    o.group.matrixWorldNeedsUpdate = true;
   }
 
   refreshStates() {
@@ -439,6 +514,16 @@ class View3D {
     this.camera.position.copy(c).addScaledVector(v, d);
     this.controls.update();
   }
+}
+
+// 平面图形 → { rings: [外轮廓（逆时针）, 孔（顺时针）…], tris: [[三个顶点]…] }
+function flatTriangles(shape) {
+  const q = shape.extractPoints(1);
+  const ccw = (pts, want) => (THREE.ShapeUtils.isClockWise(pts) === want ? pts.slice().reverse() : pts);
+  const outer = ccw(q.shape, true), holes = q.holes.map((h) => ccw(h, false));
+  const all = [outer, ...holes].flat();
+  const xy = (v) => [v.x, v.y];
+  return { rings: [outer, ...holes].map((r) => r.map(xy)), tris: THREE.ShapeUtils.triangulateShape(outer, holes).map((f) => f.map((k) => xy(all[k]))) };
 }
 
 function disposeTree(obj) {
@@ -624,6 +709,7 @@ async function loadModel() {
   else if (m.auto) {
     // 「能咬合」和「拼对」分开说：没接上的卡榫、还有几种拼法一样卡得上，都要让人知道
     setNote(`自动装配：拼上 ${m.placed} 块板${m.floating ? `，另有 ${m.floating} 块没拼上，放在旁边` : ''}。` +
+            (m.parts.some((p) => p.bend) ? '带活铰链的板已沿圆角弯起来（弯的地方按圆弧算位置，没有逐点查穿透）。' : '') +
             (m.joint_open ? `还有 ${m.joint_open} 处卡榫没接上，可能没拼对。` : '') +
             (m.alts && m.alts.length ? `光看轮廓有 ${m.alts.length + 1} 种拼法都卡得上，和实物不一样就点「换一种拼法」。` : '') +
             '形状仅供参考，以图纸为准。', 'info');
@@ -1003,7 +1089,8 @@ function renderAssemblePanel(panel) {
     W.asm = null;
     showPhoto(null);
     W.project.poses = {};
-    W.model.parts.forEach((p) => { const o = view && view.objects.get(p.id); if (o) { o.group.matrix.fromArray(p.matrix); o.group.matrixWorldNeedsUpdate = true; } });
+    W.project.bends = {};
+    if (view) W.model.parts.forEach((p) => view.repose(p));
     if (view) view.fit(W.model);
     projectChanged(); renderPartsPanel(); checkPose();
   });
@@ -1045,7 +1132,7 @@ async function importToDesign() {
   const dis = new Set(W.project.disabled);
   const src = (W.model ? W.model.parts : []).filter((p) => !dis.has(p.id) && p.id !== 'reference');
   if (!src.length) { toast('这个模型没有可识别的板件，放不进设计', 'error'); return; }
-  const parts = []; const sketches = {}; const poses = {};
+  const parts = []; const sketches = {}; const poses = {}; const bends = {};
   src.forEach((p) => {
     const id = 'p' + Date.now().toString(36) + (uidCounter++).toString(36);
     // 板件局部坐标 = 模型里的轮廓坐标，这样模型的装配矩阵可以直接当 3D 装配位置用
@@ -1059,9 +1146,10 @@ async function importToDesign() {
     const [x0, y0, x1, y1] = p.bbox || [0, 0, p.w, p.h];
     parts.push({ id, name: p.name, w: Math.round((x1 - x0) * 100) / 100, h: Math.round((y1 - y0) * 100) / 100 });
     if (W.model.assembled) poses[id] = p.matrix.slice();
+    if (W.model.assembled && p.bend) bends[id] = p.bend;
   });
   const params = window.SeedApp.collectParams();
-  W.pendingImport = { from: W.name, parts, sketches, poses, thickness: Number(params.thickness), burn: Number(params.burn), assembled: !!W.model.assembled };
+  W.pendingImport = { from: W.name, parts, sketches, poses, bends, thickness: Number(params.thickness), burn: Number(params.burn), assembled: !!W.model.assembled };
   await window.SeedApp.select('FreeDesign');
 }
 
@@ -1074,6 +1162,7 @@ function applyPendingImport() {
   W.project.free.parts = (W.project.free.parts || []).concat(imp.parts);
   W.project.sketches = { ...(W.project.sketches || {}), ...imp.sketches };
   W.project.poses = { ...(W.project.poses || {}), ...imp.poses };
+  W.project.bends = { ...(W.project.bends || {}), ...imp.bends };
   const p0 = into ? W.freeStashParams : null;
   W.freeStashParams = null;
   if (p0) { if (p0.thickness != null) setFormNum('thickness', p0.thickness); if (p0.burn != null) setFormNum('burn', p0.burn); }
@@ -1116,7 +1205,8 @@ function freePartForm() {
   box.querySelector('[data-k=auto]').addEventListener('click', () => freeAutoAssemble());
   box.querySelector('[data-k=flat]').addEventListener('click', () => {
     W.project.poses = {};
-    W.model.parts.forEach((p) => { const o = view && view.objects.get(p.id); if (o) { o.group.matrix.fromArray(p.matrix); o.group.matrixWorldNeedsUpdate = true; } });
+    W.project.bends = {};
+    if (view) W.model.parts.forEach((p) => view.repose(p));
     if (view) view.fit(W.model);
     projectChanged(); renderPartsPanel(); checkPose();
   });
@@ -1727,31 +1817,32 @@ function snapStep() {
 function snapTo(x, step) { return step ? Math.round(x / step) * step : Math.round(x * 100) / 100; }
 function fmtSigned(x) { const r = Math.round(x * 100) / 100; return (r > 0 ? '+' : '') + r; }
 
+function posesJson() { return JSON.stringify({ poses: W.project.poses || {}, bends: W.project.bends || {} }); }
+
 function pushUndo() {
-  W.pose.undo.push(JSON.stringify(W.project.poses || {}));
+  W.pose.undo.push(posesJson());
   if (W.pose.undo.length > 60) W.pose.undo.shift();
   W.pose.redo = [];
 }
 
 function restorePoses(json) {
-  W.project.poses = JSON.parse(json);
+  const was = JSON.parse(json);
+  W.project.poses = was.poses;
+  W.project.bends = was.bends;
   if (!view || !W.model) return;
-  W.model.parts.forEach((p) => {
-    const o = view.objects.get(p.id);
-    if (o) { o.group.matrix.fromArray(poseOf(p)); o.group.matrixWorldNeedsUpdate = true; }
-  });
+  W.model.parts.forEach((p) => view.repose(p));
   if (poser) poser.updateGizmo();
   afterPoseChange();
 }
 
 function undoPose() {
   if (!W.pose.undo.length) return;
-  W.pose.redo.push(JSON.stringify(W.project.poses || {}));
+  W.pose.redo.push(posesJson());
   restorePoses(W.pose.undo.pop());
 }
 function redoPose() {
   if (!W.pose.redo.length) return;
-  W.pose.undo.push(JSON.stringify(W.project.poses || {}));
+  W.pose.undo.push(posesJson());
   restorePoses(W.pose.redo.pop());
 }
 
@@ -1760,7 +1851,7 @@ function resetPoses(all) {
   const poses = { ...(W.project.poses || {}) };
   if (all) Object.keys(poses).forEach((k) => delete poses[k]);
   else poser.selectedIds().forEach((id) => delete poses[id]);
-  restorePoses(JSON.stringify(poses));
+  restorePoses(JSON.stringify({ poses, bends: W.project.bends || {} }));
 }
 
 let poseCheckSeq = 0;
@@ -1820,7 +1911,7 @@ const checkPose = debounce(async (quiet) => {
   const seq = ++poseCheckSeq;
   const dis = new Set(W.project.disabled);
   const ids = W.model.parts.map((p) => p.id).filter((id) => !dis.has(id) && id !== 'reference');
-  const r = await api().check_pose(W.model.token, W.project.poses || {}, ids, W.project.sketches || {});
+  const r = await api().check_pose(W.model.token, W.project.poses || {}, ids, W.project.sketches || {}, bendsNow());
   if (seq !== poseCheckSeq) return;
   if (r.error) { setNote(r.error, 'error'); return; }
   W.pose.report = r.report;
@@ -1960,7 +2051,7 @@ async function sfEnsureFrame() {
 }
 
 function sfSceneKey() {
-  return JSON.stringify([W.model && W.model.token, W.project.edits, W.project.sketches, [...W.project.disabled].sort()]);
+  return JSON.stringify([W.model && W.model.token, W.project.edits, W.project.sketches, [...W.project.disabled].sort(), W.model ? bendsNow() : null]);
 }
 
 // 板件 → three 世界坐标下的三角形（非索引）
@@ -2657,7 +2748,7 @@ async function freeAutoAssemble() {
     const msg = await solveAssembly2(every, placed.size);
     if (msg) return msg;
   }
-  applyPoses(poses);
+  applyPoses(poses, {});
   const left = ids.filter((id) => !placed.has(id));
   const msg = `🧩 已按卡榫拼好 ${placed.size} 块板` + (left.length ? `；${left.map(nameOf).join('、')} 没找到能配上的卡榫` : '');
   toast(msg, left.length ? '' : 'success');
@@ -2665,12 +2756,10 @@ async function freeAutoAssemble() {
 }
 
 // 把一组摆放位置放到 3D 里（没给的板回到默认位置）
-function applyPoses(poses) {
+function applyPoses(poses, bends) {
   W.project.poses = poses;
-  W.model.parts.forEach((p) => {
-    const o = view && view.objects.get(p.id);
-    if (o) { o.group.matrix.fromArray(poseOf(p)); o.group.matrixWorldNeedsUpdate = true; }
-  });
+  if (bends !== undefined) W.project.bends = bends || {};
+  if (view) W.model.parts.forEach((p) => view.repose(p));
   if (view) view.fit({ ...W.model, assembled: isFree() || W.model.assembled });
   projectChanged();
   renderPartsPanel();
@@ -2696,10 +2785,7 @@ async function solveAssembly2(every, better) {
   // 摆到台面上：有没拼上的板时，拼好的放在它们左边，不压在一起
   const box = new THREE.Box3();
   const t = W.model.thickness || 3;
-  Object.entries(r.poses).forEach(([id, m]) => {
-    const M = new THREE.Matrix4().fromArray(m);
-    partById(id).outer.forEach(([x, y]) => [0, t].forEach((z) => box.expandByPoint(new THREE.Vector3(x, y, z).applyMatrix4(M))));
-  });
+  Object.entries(r.poses).forEach(([id, m]) => solidPoints(partById(id).outer, m, t, r.bends[id]).forEach((v) => box.expandByPoint(new THREE.Vector3(...v))));
   const dx = r.left.length ? -box.max.x - 40 : -box.min.x;
   const move = (ps) => Object.fromEntries(Object.entries(ps).map(([id, m]) => {
     const q = m.slice();
@@ -2708,10 +2794,12 @@ async function solveAssembly2(every, better) {
   }));
   const base = move(r.poses);
   W.asm = { list: [base, ...r.alts.map((a) => ({ ...base, ...move(a) }))], at: 0, open: r.open, thickness: r.thickness };
-  applyPoses(base);
+  applyPoses(base, r.bends);
   const parts = [`🧩 已自动拼好 ${n} 块板`];
+  const curled = Object.keys(r.bends).length;
+  if (curled) parts.push(`${curled === 1 ? '带活铰链的板' : `${curled} 块带活铰链的板`}已沿圆角弯起来（弯的地方按圆弧算位置，没有逐点查穿透）`);
   if (r.groups.length > 1) parts.push(`拼成 ${r.groups.length} 件`);
-  if (r.left.length) parts.push(`${r.left.slice(0, 4).map(nameOf).join('、')}${r.left.length > 4 ? ` 等 ${r.left.length} 块` : ''} 没拼上${r.flex.length ? '（带活铰链的要弯起来装，还不会弯板）' : ''}`);
+  if (r.left.length) parts.push(`${r.left.slice(0, 4).map(nameOf).join('、')}${r.left.length > 4 ? ` 等 ${r.left.length} 块` : ''} 没拼上${r.flex.some((id) => r.left.includes(id)) ? '（带活铰链的板没找到能贴着弯的圆角）' : ''}`);
   if (r.open) parts.push(`还有 ${r.open} 处卡榫没接上，可能没拼对`);
   if (r.thickness) parts.push(`图纸像是按 ${r.thickness.maybe} mm 的板画的，现在材料厚度是 ${r.thickness.now} mm，改成一样再拼会更准`);
   if (r.alts.length) parts.push(`光看轮廓有 ${r.alts.length + 1} 种拼法都卡得上，和实物不一样就点「换一种拼法」`);
@@ -2719,6 +2807,14 @@ async function solveAssembly2(every, better) {
   setNote(msg, 'info');
   toast(msg, r.left.length || r.open ? 'info' : 'success');
   return msg;
+}
+
+// 板（弯好的板）的角点在世界坐标里的位置：算占地、落地用
+function solidPoints(outer, m, t, bend) {
+  const put = ([x, y, z]) => [0, 1, 2].map((r) => m[r] * x + m[4 + r] * y + m[8 + r] * z + m[12 + r]);
+  if (!bend) return outer.flatMap(([x, y]) => [0, t].map((z) => put([x, y, z])));
+  const B = new Bend(bend);
+  return B.split(outer, true).flatMap(([p, , k]) => [0, t].map((z) => put(B.put(p[0], p[1], z, k).p)));
 }
 
 // ---- 照着实物图拼：后端给出几种都卡得上的拼法，和照片比，挑最像的一种，3D 转到拍照的角度（算法在 photo-match.js）
@@ -2792,12 +2888,15 @@ async function photoAssemble(file) {
   if (r.error || !Object.keys(r.poses).length) { toast(r.error || r.reason, r.error ? 'error' : 'info'); return say(r.error || r.reason); }
   const main = r.groups[0];                                // 照片里只认最大的那一件
   const t = W.model.thickness || 3;
-  const plates = Object.fromEntries(main.map((id) => [id, { outer: partById(id).outer, holes: partById(id).holes }]));
+  const plates = {};                                       // 弯板按弯好以后的一片片去比
+  main.forEach((id) => (r.pieces[id] ? r.pieces[id].forEach((q, k) => { plates[`${id}#${k}`] = q; }) : (plates[id] = { outer: partById(id).outer, holes: partById(id).holes })));
   const only = (ps) => Object.fromEntries(main.map((id) => [id, ps[id]]));
+  const solid = (ps) => Object.fromEntries(main.flatMap((id) => (r.pieces[id]
+    ? r.pieces[id].map((q, k) => [`${id}#${k}`, new THREE.Matrix4().fromArray(ps[id]).multiply(new THREE.Matrix4().fromArray(q.m)).toArray()]) : [[id, ps[id]]])));
   const cands = [{ pose: only(r.poses), cost: 0 }, ...r.alts.map((a, i) => ({ pose: only({ ...r.poses, ...a }), cost: r.alt_costs[i] }))];
   const t0 = performance.now();
   let beat = t0;
-  const res = await matchPhoto(photo, plates, cands, t, { tick: async (n, of, what) => {
+  const res = await matchPhoto(photo, plates, cands.map((c) => ({ ...c, pose: solid(c.pose) })), t, { tick: async (n, of, what) => {
     if (performance.now() - beat < 60) return;
     say(`正在对照照片：第 ${n + 1} / ${of} 种拼法，${what}…`);
     await new Promise((ok) => setTimeout(ok));
@@ -2808,13 +2907,16 @@ async function photoAssemble(file) {
   const sure = res.fit >= 0.9;                             // 轮廓都对不上时，照片说的不算：角度、正反都不改，只用卡榫摸索的结果
   const same = cands.filter((c) => c.cost < 0.6);
   // 每种拼法都按照片里的立法摆正；像的排前面，「换一种拼法」照这个顺序换
-  const list = (sure ? res.order.map((o) => applyView(cands[o.k].pose, o.up, o.mirror, t)) : same.map((c) => c.pose)).map((p) => standOnFloor(p, plates, t));
+  const turned = Object.fromEntries(Object.entries(r.bends).map(([id, b]) => [id, main.includes(id) ? flipBend(b, t) : b]));
+  const bends = sure ? res.order.map((o) => (o.mirror ? turned : r.bends)) : same.map(() => r.bends);
+  const list = (sure ? res.order.map((o) => applyView(cands[o.k].pose, o.up, o.mirror, t)) : same.map((c) => c.pose)).map((p, i) => standOnFloor(p, t, bends[i]));
   const rest = every.filter((id) => !main.includes(id) && r.poses[id]);
-  const right = Math.max(...Object.entries(list[0]).flatMap(([id, m]) => plates[id].outer.map(([x, y]) => m[0] * x + m[4] * y + Math.max(0, m[8] * t) + m[12])));
-  const left = Math.min(...rest.flatMap((id) => partById(id).outer.map(([x, y]) => { const m = r.poses[id]; return m[0] * x + m[4] * y + Math.min(0, m[8] * t) + m[12]; })), Infinity);
+  const xs = (id, m, b) => solidPoints(partById(id).outer, m, t, b).map((v) => v[0]);
+  const right = Math.max(...Object.entries(list[0]).flatMap(([id, m]) => xs(id, m, bends[0][id])));
+  const left = Math.min(...rest.flatMap((id) => xs(id, r.poses[id], r.bends[id])), Infinity);
   const others = Object.fromEntries(rest.map((id) => { const m = r.poses[id].slice(); m[12] += right + 30 - left; return [id, m]; }));
-  W.asm = { list: list.map((p) => ({ ...others, ...p })), at: 0, open: r.open, photo: { order: res.order.map((o) => ({ k: o.k, score: o.score })), lead: res.lead, fit: res.fit, sure, ms: performance.now() - t0 } };
-  applyPoses({ ...W.asm.list[0] });
+  W.asm = { list: list.map((p) => ({ ...others, ...p })), bends, at: 0, open: r.open, photo: { order: res.order.map((o) => ({ k: o.k, score: o.score })), lead: res.lead, fit: res.fit, sure, ms: performance.now() - t0 } };
+  applyPoses({ ...W.asm.list[0] }, bends[0]);
   showPhoto(url);
   if (view && sure) view.lookFrom(...photoCamera(best));
   const parts = [];
@@ -2831,11 +2933,11 @@ async function photoAssemble(file) {
 }
 
 // 挪到台面上：最低点在 0，左前角在原点
-function standOnFloor(pose, plates, t) {
+function standOnFloor(pose, t, bends) {
   const lo = [Infinity, Infinity, Infinity];
-  Object.entries(pose).forEach(([id, m]) => plates[id].outer.forEach(([x, y]) => [0, t].forEach((z) => {
-    for (let r = 0; r < 3; r++) lo[r] = Math.min(lo[r], m[r] * x + m[4 + r] * y + m[8 + r] * z + m[12 + r]);
-  })));
+  Object.entries(pose).forEach(([id, m]) => solidPoints(partById(id).outer, m, t, bends[id]).forEach((v) => {
+    for (let r = 0; r < 3; r++) lo[r] = Math.min(lo[r], v[r]);
+  }));
   return Object.fromEntries(Object.entries(pose).map(([id, m]) => {
     const q = m.slice();
     for (let r = 0; r < 3; r++) q[12 + r] -= lo[r];
@@ -2893,7 +2995,7 @@ function nextVariant() {
   endSteps();
   const at = (((W.asm && W.asm.at) || 0) + 1) % v.length;
   W.asm = { ...(W.asm || {}), at };
-  applyPoses({ ...v[at] });
+  applyPoses({ ...v[at] }, W.asm.bends ? W.asm.bends[at] : undefined);
   W.asmNote = `第 ${at + 1} 种拼法（共 ${v.length} 种，都卡得上）。和实物对照，一样的就是对的`;
   setNote(W.asmNote, 'info');
 }
@@ -2905,7 +3007,7 @@ async function playSteps() {
   const poses = Object.fromEntries(ids.map((id) => [id, poseOf(partById(id)).slice()]));
   const token = W.model.token;
   setNote('正在算装配顺序…', 'info');
-  const r = await api().assembly_steps(token, poses, W.project.sketches || {}, ids);
+  const r = await api().assembly_steps(token, poses, W.project.sketches || {}, ids, bendsNow());
   if (!W.model || W.model.token !== token) return;
   if (r.error) { setNote(r.error, 'error'); return; }
   if (!r.steps.length) { setNote('还没有拼在一起的板：先自动拼装，或者用「手动摆放」摆好，再看装配顺序。', 'info'); return; }
@@ -2966,7 +3068,7 @@ function endSteps(done) {
     view.objects.forEach((o, id) => {
       o.group.visible = true;
       const p = W.model && partById(id);
-      if (p) { o.group.matrix.fromArray(poseOf(p)); o.group.matrixWorldNeedsUpdate = true; }
+      if (p) view.repose(p);
     });
     view.refreshStates();
   }
@@ -3328,7 +3430,7 @@ window.SeedWorkshop = {
   // 多开：快速建模「放进某个标签的设计」——把那个标签的项目数据当作要接着用的设计；null = 放进新设计
   setStash(data) {
     if (!data) { W.freeStash = null; W.freeStashParams = null; return; }
-    W.freeStash = JSON.parse(JSON.stringify({ disabled: data.disabled || [], edits: data.edits || {}, poses: data.poses || {},
+    W.freeStash = JSON.parse(JSON.stringify({ disabled: data.disabled || [], edits: data.edits || {}, poses: data.poses || {}, bends: data.bends || {},
       sketches: data.sketches || {}, free: data.free || null }));
     W.freeStashParams = data.params ? { ...data.params } : null;
   },
@@ -3376,7 +3478,8 @@ window.SeedWorkshop = {
     if (!hasContent()) return null;
     const edits = {};
     Object.entries(W.project.edits).forEach(([k, v]) => { if (v && v.length) edits[k] = v; });
-    return { disabled: [...W.project.disabled], edits, poses: { ...(W.project.poses || {}) },
+    const bends = Object.fromEntries(Object.entries(W.project.bends || {}).filter(([id]) => (W.project.poses || {})[id]));
+    return { disabled: [...W.project.disabled], edits, poses: { ...(W.project.poses || {}) }, ...(Object.keys(bends).length ? { bends: JSON.parse(JSON.stringify(bends)) } : {}),
              sketches: JSON.parse(JSON.stringify(W.project.sketches || {})),
              free: W.project.free ? JSON.parse(JSON.stringify(W.project.free)) : null };
   },
@@ -3384,6 +3487,7 @@ window.SeedWorkshop = {
     W.teeUndo = null;
     W.project = { disabled: [...(p.disabled || [])], edits: JSON.parse(JSON.stringify(p.edits || {})),
                   poses: JSON.parse(JSON.stringify(p.poses || {})),
+                  bends: JSON.parse(JSON.stringify(p.bends || {})),
                   sketches: JSON.parse(JSON.stringify(p.sketches || {})),
                   free: p.free ? JSON.parse(JSON.stringify(p.free)) : null };
     W.pose.undo = []; W.pose.redo = [];

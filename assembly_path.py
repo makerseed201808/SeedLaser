@@ -7,6 +7,7 @@
 一组都拆不动 = 这个设计用直线移动装不进去（要掰弯一点、斜着塞，或者设计本身装不上），把这几块报出来。
 
 只考虑直线移动，不考虑转着装、掰弯了装；不算摩擦和手能不能伸进去。
+弯板（活铰链）当成弯好以后的样子整个移动：它由一片片小平板组成，一起走。
 """
 from __future__ import annotations
 
@@ -44,20 +45,29 @@ def _hits(plates, poses, i, j, d, far, clear=0.8, pen=0.6, step=0.45):
     return bool(bad.any())
 
 
+def _many(x):
+    return x if isinstance(x, list) else [x]
+
+
 class Path:
     def __init__(self, plates, poses, pen=0.6, clear=0.8):
-        """plates：assembler.Plate 列表；poses：{板号: 4×4 世界矩阵}。"""
-        self.P, self.M = plates, poses
+        """plates：{板号: assembler.Plate}；poses：{板号: 4×4 世界矩阵}。弯板两边都是列表：弯好以后的一片片小平板和各自的位置。"""
+        self.P = {i: _many(plates[i]) for i in poses}
+        self.M = {i: _many(m) for i, m in poses.items()}
         self.ids = list(poses)
         self.pen, self.clear = pen, clear
-        self.C = {i: (poses[i][:3] @ plates[i].corners) for i in self.ids}
+        self.K = {i: [m[:3] @ p.corners for p, m in zip(self.P[i], self.M[i])] for i in self.ids}      # 每一片的 8 个角
+        self.C = {i: np.concatenate(k, 1) for i, k in self.K.items()}
+        self.LO = {i: np.array([k.min(1) for k in v]) for i, v in self.K.items()}
+        self.HI = {i: np.array([k.max(1) for k in v]) for i, v in self.K.items()}
         self.block = {}
         self.dirs = self._directions()
 
     def _directions(self):
         """候选方向：所有板的法线（榫头插孔 / 指接都沿法线插），再加三个坐标轴。正反都算，重复的去掉。"""
         out = []
-        for d in [self.M[i][:3, 2] for i in self.ids] + [np.eye(3)[k] for k in range(3)]:
+        big = {i: [m for p, m in zip(self.P[i], self.M[i]) if p.gross > 0.1 * sum(q.gross for q in self.P[i])] for i in self.ids}      # 弯板只看大的硬段
+        for d in [m[:3, 2] for i in self.ids for m in big[i]] + [np.eye(3)[k] for k in range(3)]:
             d = d / np.linalg.norm(d)
             for v in (d, -d):
                 if not any(float(v @ q) > 0.999 for q in out):
@@ -76,10 +86,13 @@ class Path:
         far = float((d @ b).max() - (d @ a).min())            # 走这么远就完全错开了
         r = False
         if far > 0.3:
-            lo, hi = a.min(1), a.max(1)                        # 扫过的包围盒和 j 的包围盒不相交就不会碰
-            slo, shi = np.minimum(lo, lo + d * far), np.maximum(hi, hi + d * far)
-            if not ((slo > b.max(1) - 0.05).any() or (shi < b.min(1) + 0.05).any()):
-                r = _hits(self.P, self.M, i, j, d, far, self.clear, self.pen)
+            for x in range(len(self.P[i])):
+                lo, hi = self.LO[i][x], self.HI[i][x]          # 扫过的包围盒和 j 的包围盒不相交就不会碰
+                slo, shi = np.minimum(lo, lo + d * far), np.maximum(hi, hi + d * far)
+                near = ~((slo > self.HI[j] - 0.05).any(1) | (shi < self.LO[j] + 0.05).any(1))
+                r = any(_hits([self.P[i][x], self.P[j][y]], [self.M[i][x], self.M[j][y]], 0, 1, d, far, self.clear, self.pen) for y in np.flatnonzero(near))
+                if r:
+                    break
         self.block[(i, j, k)] = r
         for q, v in enumerate(self.dirs):                      # i 沿 d 走碰 j = j 沿 -d 走碰 i
             if float(v @ d) < -0.999:
@@ -88,9 +101,8 @@ class Path:
 
     def touching(self, i, rest):
         """和板 i 挨着 / 咬合的板。"""
-        a = self.C[i]
-        lo, hi = a.min(1) - 0.4, a.max(1) + 0.4
-        return [j for j in rest if j != i and not ((lo > self.C[j].max(1)).any() or (self.C[j].min(1) > hi).any())]
+        lo, hi = self.LO[i][:, None] - 0.4, self.HI[i][:, None] + 0.4
+        return [j for j in rest if j != i and (~((lo > self.HI[j][None]).any(2) | (self.LO[j][None] > hi).any(2))).any()]
 
     def connected(self, rest):
         rest = list(rest)
@@ -120,8 +132,9 @@ class Path:
         rest = set(rest)
         out = []
         # 底板（最低的、平躺的那块）留到最后拆 = 装的时候第一块放
-        flat = [i for i in rest if abs(float(self.M[i][2, 2])) > 0.95]
-        base = min(flat or rest, key=lambda i: (round(float(self.C[i][2].mean()), 1), -self.P[i].gross))
+        flat = [i for i in rest if len(self.M[i]) == 1 and abs(float(self.M[i][0][2, 2])) > 0.95]
+        area = {i: sum(p.gross for p in self.P[i]) for i in rest}
+        base = min(flat or rest, key=lambda i: (round(float(self.C[i][2].mean()), 1), -area[i]))
         while len(rest) > 1:
             best = None
             for k, d in enumerate(self.dirs):                  # 方向按「先朝上」排好了：这个方向有好拆的就不再看后面的方向
@@ -132,7 +145,7 @@ class Path:
                         continue
                     # 好拆的优先：拿走后剩下的还连着；方向朝上；挨着的板少；位置高
                     sc = (self.connected(rest - {i}), i != base, round(float(d[2]), 2), -len(self.touching(i, rest)),
-                          round(float(self.C[i][2].mean()), 1), -self.P[i].area)
+                          round(float(self.C[i][2].mean()), 1), -sum(p.area for p in self.P[i]))
                     if best is None or sc > best[0]:
                         best = (sc, {i}, k)
             if best is None:                                   # 单块拆不动：找最小的一组一起走
@@ -170,17 +183,18 @@ class Path:
 
 def verify(plates, poses, steps):
     """独立核对：按步骤重放，每一步把要装的板从远处沿方向移进来，和已经装好的板都不能碰。返回 [(步骤号, 板, 碰到的板)]。"""
+    P, M = {i: _many(p) for i, p in plates.items()}, {i: _many(m) for i, m in poses.items()}
+    K = {i: np.concatenate([m[:3] @ p.corners for p, m in zip(P[i], M[i])], 1) for i in M}
     done = list(steps[0]['parts'])
     bad = []
     for n, s in enumerate(steps[1:], 1):
         d = -np.array(s['dir'])
         for i in s['parts']:
             for j in done:
-                a, b = poses[i][:3] @ plates[i].corners, poses[j][:3] @ plates[j].corners
-                far = float((d @ b).max() - (d @ a).min())
+                far = float((d @ K[j]).max() - (d @ K[i]).min())
                 if far <= 0.3:
                     continue
-                if _hits(plates, poses, i, j, d, far + 1.0, step=0.3):
+                if any(_hits([p, q], [x, y], 0, 1, d, far + 1.0, step=0.3) for p, x in zip(P[i], M[i]) for q, y in zip(P[j], M[j])):
                     bad.append((n, i, j))
         done += s['parts']
     return bad
@@ -201,14 +215,27 @@ def groups_of(path: Path):
     return sorted(out, key=lambda g: (-len(g), g))
 
 
-def plan(parts: list[dict], t: float, poses: dict) -> dict:
-    """对外接口。parts：[{"outer", "holes"}]；poses：{板下标: 4×4 世界矩阵}（没摆好的板不要放进来）。
+def bodies(parts: list[dict], t: float, poses: dict, bends: dict | None = None):
+    """({板下标: Plate 或弯板的一片片}, {板下标: 4×4 或弯板每一片的位置})。bends：{板下标: assembly_bend 的弯法}。"""
+    plates, M = {}, {}
+    for i, m in poses.items():
+        m = np.asarray(m, float)
+        if bends and i in bends:
+            import assembly_bend
+            ps = assembly_bend.pieces(parts[i], m, bends[i], t)
+            plates[i], M[i] = [Plate(o, h, t, i) for o, h, _m, _hard in ps], [x[2] for x in ps]
+        else:
+            plates[i], M[i] = Plate(parts[i]["outer"], parts[i].get("holes"), t, i), m
+    return plates, M
+
+
+def plan(parts: list[dict], t: float, poses: dict, bends: dict | None = None) -> dict:
+    """对外接口。parts：[{"outer", "holes"}]；poses：{板下标: 4×4 世界矩阵}（没摆好的板不要放进来）；bends：弯板的弯法。
 
     返回 {"steps": [{"parts": [板下标], "dir": [x, y, z] 或 None（第一块，放在桌上）, "dist": mm, "sub": [...] 或 None, "group": 第几件}],
           "stuck": [直线移动装不进去的板], "groups": 一共几件}。方向是装进去时移动的方向（z 朝上）。
     """
-    plates = {i: Plate(parts[i]["outer"], parts[i].get("holes"), t, i) for i in poses}
-    M = {i: np.asarray(m, float) for i, m in poses.items()}
+    plates, M = bodies(parts, t, poses, bends)
     steps, stuck = [], []
     gs = groups_of(Path(plates, M))
     for n, g in enumerate(gs):
