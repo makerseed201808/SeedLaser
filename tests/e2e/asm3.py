@@ -106,7 +106,10 @@ async def main():
         c = await pg.evaluate(CONNS)
         check(len(c['pairs']) == 16 and all(q['n'] == 2 for q in c['pairs']), f"放两个 ABox：{len(c['pairs'])} 对，每对还是两条边（配对号没串）")
         await back_3d()
-        await auto_same('两个 ABox')
+        n = await pg.evaluate(f"{D}.W.project.free.parts.length")
+        check(n == 10, f'两个 ABox 一共 10 块板（{n}）：第二个没有压在第一个上面')          # 2027-01-02：原来这里没查，叠板时是 66 块也算通过
+        k = await auto_same('两个 ABox')
+        check(k == 10, f'两个 ABox 自动拼装 10 块都拼上（{k}）')
 
         for name in ('TypeTray', 'Arcade'):
             await to_design(name)

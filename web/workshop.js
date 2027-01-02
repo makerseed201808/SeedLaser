@@ -6,6 +6,7 @@ import { OrbitControls } from './vendor/three/OrbitControls.js';
 import { SketchEditor, sketchPolys, flattenPath } from './sketch2d.js';
 import { FIT_SQ, FIT_STEPS, FIT_LADDER, ladderSlots, fitResult, stepLabel } from './fit-calc.js';
 import { readPhoto, matchPhoto, applyView, photoCamera } from './photo-match.js';
+import { itemsBox, placeOnSheet } from './sheet-place.js';
 import { Bend, bentSolid, bentEdges, bentFace, bentLines, bentFrame, flipBend } from './bend3d.js';
 
 const api = () => window.pywebview.api;
@@ -903,13 +904,21 @@ function freeSheet() {
 function composeSheet() {
   const sheet = freeSheet();
   const items = [];
-  let cx = 10, cy = sheet.h - 10, rowH = 0;
+  const skOf = (p) => (W.project.sketches || {})[p.id] || rectSketch(p.w, p.h);
+  // 还没有位置的板（刚新建 / 放进来的、旧项目）：找空位，避开已经放好的板和不在板里的图形——叠上去的话，
+  // 两圈轮廓套在一起，里面的孔会被认成板。按轮廓真正的外框算：不少模型的轮廓不是从 (0, 0) 开始的
+  const fresh = freeParts().filter((p) => p.sx == null);
+  if (fresh.length) {
+    const taken = freeParts().filter((p) => p.sx != null).map((p) => itemsBox(skOf(p).items.map((it) => placeItem(it, p.sa || 0, p.sx, p.sy))));
+    (W.project.free.loose || []).forEach((it) => taken.push(itemsBox([it])));
+    const boxes = fresh.map((p) => itemsBox(skOf(p).items.map((it) => placeItem(it, p.sa || 0, 0, 0))) || [0, 0, p.w, p.h]);
+    placeOnSheet(sheet, taken.filter(Boolean), boxes.map((b) => [b[2] - b[0], b[3] - b[1]])).forEach(([x, y], i) => {
+      fresh[i].sx = Math.round((x - boxes[i][0]) * 1e3) / 1e3;
+      fresh[i].sy = Math.round((y - boxes[i][1]) * 1e3) / 1e3;
+    });
+  }
   freeParts().forEach((p) => {
-    const sk = (W.project.sketches || {})[p.id] || rectSketch(p.w, p.h);
-    if (p.sx == null) {                       // 旧项目 / 新建的板：自动找个空位
-      if (cx + p.w > sheet.w - 10 && cx > 10) { cx = 10; cy -= rowH + 10; rowH = 0; }
-      p.sx = cx; p.sy = cy - p.h; cx += p.w + 10; rowH = Math.max(rowH, p.h);
-    }
+    const sk = skOf(p);
     const outlineIdx = Math.max(0, sk.items.findIndex((it) => it.role === 'outline'));
     const sa = p.sa || 0;
     // 图形 id 在整张画板里必须唯一（各板的 id 可能都叫 outline）：加上板件前缀，存回时去掉
@@ -1164,12 +1173,47 @@ async function importToDesign() {
   await window.SeedApp.select('FreeDesign');
 }
 
+// 一块板在 3D 里占多大地方 [x0, y0, z0, x1, y1, z1]；m = 位置（16 位列主序），bend = 弯法（没有就是平的）
+function worldBox(items, m, t, bend) {
+  const B = bend ? new Bend(bend) : null;
+  const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  items.forEach((it) => (it.paths || []).forEach((p) => p.segs.forEach(([x, y]) => [0, t].forEach((z) => {
+    const q = B ? B.put(x, y, z).p : [x, y, z];
+    for (let r = 0; r < 3; r++) {
+      const v = m[r] * q[0] + m[4 + r] * q[1] + m[8 + r] * q[2] + m[12 + r];
+      b[r] = Math.min(b[r], v); b[3 + r] = Math.max(b[3 + r], v);
+    }
+  }))));
+  return b;
+}
+
+// 放进已经有板的设计：模型带来的 3D 位置都从原点附近开始，和设计里已有的板撞上时，整套往右挪到旁边（原来的板不动）
+function standBeside(imp) {
+  const ids = Object.keys(imp.poses);
+  if (!ids.length || !freeParts().length) return;
+  composeSheet();                                       // 已有的板要先有画板位置：没拼装过的板在 3D 里就平放在那里
+  const t = Number((W.freeStashParams || {}).thickness) || imp.thickness || 3;
+  const P = W.project;
+  const old = freeParts().map((p) => {
+    const a = (p.sa || 0) * Math.PI / 180; const c = Math.cos(a); const s = Math.sin(a);
+    const m = (P.poses || {})[p.id];
+    return worldBox(((P.sketches || {})[p.id] || rectSketch(p.w, p.h)).items, m || [c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, p.sx, p.sy, 0, 1], t, m && (P.bends || {})[p.id]);
+  });
+  const now = ids.map((id) => worldBox(imp.sketches[id].items, imp.poses[id], t, imp.bends[id]));
+  const gap = 5;
+  const hit = now.some((n) => old.some((o) => [0, 1, 2].every((r) => n[r] < o[3 + r] + gap && o[r] < n[3 + r] + gap)));
+  if (!hit) return;
+  const dx = Math.max(...old.map((o) => o[3])) + 30 - Math.min(...now.map((n) => n[0]));
+  ids.forEach((id) => { imp.poses[id][12] = Math.round((imp.poses[id][12] + dx) * 1e4) / 1e4; });
+}
+
 function applyPendingImport() {
   const imp = W.pendingImport;
   W.pendingImport = null;
   const into = !!W.freeStash;
   if (into) { W.project = W.freeStash; W.freeStash = null; }
   W.project.free = W.project.free || { parts: [] };
+  if (into) standBeside(imp);
   W.project.free.parts = (W.project.free.parts || []).concat(imp.parts);
   W.project.sketches = { ...(W.project.sketches || {}), ...imp.sketches };
   W.project.poses = { ...(W.project.poses || {}), ...imp.poses };

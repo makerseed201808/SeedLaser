@@ -114,6 +114,7 @@ SeedLaser/（Mac 上的文件夹名仍是 SeedBoxes）
 │   ├── sketch-import.js    DXF 解析、图片二值化（描摹）
 │   ├── fit-calc.js         卡榫测试样的换算
 │   ├── bend3d.js           弯好的板在 3D 里的形状（纯函数，前端和 node 测试共用）
+│   ├── sheet-place.js      新板在二维画板上找空位（纯函数，前端和 node 测试共用）
 │   ├── photo-match.js      照着实物图拼（纯函数，前端和 node 测试共用）
 │   ├── dev-bridge.js       浏览器调试桥（?dev=1 时生效）
 │   ├── library/builtin.json   图库内置件（scripts/make_library.py 生成）
@@ -168,7 +169,7 @@ SeedLaser/（Mac 上的文件夹名仍是 SeedBoxes）
 - **自由设计自动拼装**（freeAutoAssemble）：卡榫最多的板做基准，逐对挑候选姿态（check_pose 不穿透 → 接触多 → 离已拼部分近，第一块优先往上）；**排版**（freedesign.nest）：天际线左下角法，允许 90° 旋转，sheet_w/sheet_h/part_gap 是 FreeDesign 的参数，结果说明放在预览返回的 info
 - **磁吸**（workshop.js sfTrySnap）：相邻关系 = 默认摆放下 check_pose 的 touch / collide；目标 = A 当前 · A 默认⁻¹ · B 默认；中心 10 mm / 20° 内且正在靠近才吸附；吸附后在编辑器里删掉旧网格重新导入
 - **二维编辑进阶**：导入在 web/sketch-import.js（DXF 解析、图片在浏览器里二值化成矩形）+ 后端 sketch2d.trace_rects（shapely 合并，不依赖 Pillow）；文字排版 sketch2d.text_layout（逐字形、圆弧 / 沿路径、焊接）；水口存 item.bridges，导出时 cut_polylines 在水口处断开（缺口 = 宽度 + 2×burn）；共边切割 freedesign common_line（间距 = 2×burn，dedupe_lines 去重叠线）；item.transform 被包装（hookJoints）：卡榫、水口、可编辑文字的参数跟着变换（非平移时文字转成路径）；参考线 / 水口宽度存在草图根上（guides / bridge_w）
-- **自由设计二维画板**（sketch2d.js sheetMode + workshop.js composeSheet / applySheet / openSheet）：首页「自由设计」直接进画板，part.sheet={w,h}（存 project.free.sheet）。recognizeParts：最外层闭合切割轮廓（loopDepths 深度为偶数）= 一块板，其余图形按包围盒中心归最内层的板，归不进去的存 free.loose（不导出）。板件轮廓 item 带 `pid` 和 `origin=[x,y,角度]`：整块平移 / 旋转时 origin 跟着变（排版），改节点 / 缩放不动（改形状）；存回时按 origin 把坐标变回板件局部坐标 → free.parts[{id,name,w,h,sx,sy,sa}]。**排版位置和 3D 装配位置互相独立**：freedesign.model_parts / render 用 sx,sy,sa；装配 / 吸附后所有参与的板都写 W.project.poses（自由设计不因「等于平铺矩阵」而删 pose）
+- **自由设计二维画板**（sketch2d.js sheetMode + workshop.js composeSheet / applySheet / openSheet）：首页「自由设计」直接进画板，part.sheet={w,h}（存 project.free.sheet）。recognizeParts：最外层闭合切割轮廓（loopDepths 深度为偶数）= 一块板，其余图形按包围盒中心归最内层的板，归不进去的存 free.loose（不导出）。板件轮廓 item 带 `pid` 和 `origin=[x,y,角度]`：整块平移 / 旋转时 origin 跟着变（排版），改节点 / 缩放不动（改形状）；存回时按 origin 把坐标变回板件局部坐标 → free.parts[{id,name,w,h,sx,sy,sa}]。没有 sx / sy 的新板由 `composeSheet` 找空位（web/sheet-place.js）：按轮廓真正的外框（不少模型不从 0,0 开始）、避开已有的板和 loose 图形——两块板叠在一起会让孔被认成板；「放进当前设计」时 3D 里撞上就整套往右挪（`standBeside`）。**排版位置和 3D 装配位置互相独立**：freedesign.model_parts / render 用 sx,sy,sa；装配 / 吸附后所有参与的板都写 W.project.poses（自由设计不因「等于平铺矩阵」而删 pose）
 - **跨板卡榫配对**：画板里卡榫工具先点 A 边（做 A 齿）→ 自动切到 B 型并带 jointPeer → 再点另一块板的边，两个 joint 写同一个 `pair` id；freeAutoAssemble 中带不同 pair 的不配
 - **二维交互约定**：新图形和已有图形交叉时不弹窗、不标色（2026-11 按用户要求去掉；互相交叉的切割轮廓按并集算实体，完全在另一个轮廓里面的才是孔）；单选形状运算 = 和重叠图形运算（差集：选中的当「刀」切掉别人、刀删除；交集：选中的只留重叠；并集：合并，沿用带 pid 的那个；异或仍需 Shift 选 2 个）；Ctrl/⌘ 拖动画正圆 / 正方形；renderToolOpts 重画前先 blur 正在输入的框（否则改文字不生效）
 - **3D 编辑器同步**：打开时 sfSceneComplete 校验每块启用的板都在场景里，缺了就重新导入；编辑器里删掉的板只从装配场景拿走（不改「使用」），下次打开放回
