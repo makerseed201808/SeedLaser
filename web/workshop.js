@@ -2112,6 +2112,7 @@ async function sfLoadScene() {
     const ctr = all.getCenter(new THREE.Vector3());
     SF.off = new THREE.Vector3(-Math.round(ctr.x), -all.min.y, -Math.round(ctr.z));
     for (let i = 0; i < parts.length; i++) await sfImportPart(parts[i], worlds[i]);
+    await sfEnsureScene();
     if (SF.map.size) await sfCommand('select_objects', { ids: [] });
     await sfCommand('seedboxes_fit_view').catch(() => {});
     SF.key = sfSceneKey();
@@ -2144,7 +2145,32 @@ async function sfImportPart(p, w) {
   const color = '#' + WOOD[W.model.parts.indexOf(p) % WOOD.length].toString(16).padStart(6, '0');
   const r = await sfCommand('import_mesh', { positions: local, name: p.name, color, x: cx, z: cz, elevation: minY });
   SF.map.set(r.object.id, { pid: p.id, idx, ref, base: new THREE.Matrix4().fromArray(poseOf(p)) });
+  if (SF.onImported) await SF.onImported(r.object.id);     // 只给测试用：模拟下面说的丢板
   return r.object.id;
+}
+
+// 导入完核对一遍：编辑器里是不是每块板都在、有没有多出来的旧板，缺的补上、多的删掉。
+// 为什么要核对：SketchForge 每导入一块板，是「当前列表 + 新板」整个换掉；它的「当前列表」在界面重画后又会被
+// 这次重画的状态覆盖一次。连续导入时，如果界面正好在重画前一刻的旧状态，刚导入的板就被冲掉了，后面的板也接在旧列表上。
+// 板多、电脑慢时随机丢几块（用户 2027-01-02：WallStairs 丢了顶板、层板 1、纵隔板 2、左侧板，还被当成「在 3D 编辑器里被删掉了」）。
+// 删除也一样，删掉的板可能又回来。等界面稳定下来再查，最多补 5 轮。removeExtra：全部重新导入时才删清单外的对象（刚清空过场景，多出来的只能是冲回来的旧板）。
+async function sfEnsureScene(removeExtra = true) {
+  for (let round = 0; round < 5; round++) {
+    await new Promise((r) => setTimeout(r, 150));
+    const scene = await sfCommand('get_scene');
+    const have = new Set((scene.shapes || scene.objects || []).map((s) => s.id));
+    const ghosts = removeExtra ? [...have].filter((id) => !SF.map.has(id)) : [];
+    const lost = [...SF.map].filter(([sid]) => !have.has(sid));
+    if (!ghosts.length && !lost.length) return true;
+    if (ghosts.length) await sfCommand('delete_objects', { ids: ghosts });
+    for (const [sid, info] of lost) {
+      SF.map.delete(sid);
+      const p = partById(info.pid);
+      if (p && view.objects.get(p.id)) await sfImportPart(p);
+    }
+  }
+  console.warn('3D 编辑器里的板件和清单对不上（补了 5 轮）');
+  return false;
 }
 
 // ---- 磁吸：板拖到和相邻板「正确的相对位置」附近时自动对准
@@ -2337,9 +2363,9 @@ async function sfApplySnap(best, moved) {
   const old = [...SF.map.entries()].filter(([, info]) => movedSet.has(info.pid)).map(([sid]) => sid);
   await sfCommand('delete_objects', { ids: old });
   old.forEach((sid) => SF.map.delete(sid));
-  const fresh = [];
-  for (const id of moved) fresh.push(await sfImportPart(partById(id)));
-  await sfCommand('select_objects', { ids: fresh });
+  for (const id of moved) await sfImportPart(partById(id));
+  await sfEnsureScene(false);       // 用户在编辑器里另外加的形状不动
+  await sfCommand('select_objects', { ids: [...SF.map].filter(([, info]) => movedSet.has(info.pid)).map(([sid]) => sid) });
   sfFlash(`🧲 ${nameOf(best.b)} 已吸附到 ${nameOf(best.a)}`);
   return true;
 }
