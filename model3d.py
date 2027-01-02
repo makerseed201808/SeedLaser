@@ -76,6 +76,19 @@ def _install_edge_hooks() -> None:
     wrap(be.FlexEdge, "flex")            # 活铰链：这块板要弯起来，不能当平板摆
 
 
+def _finger_intervals(edge: Any, length: float, bolts: Any = None) -> list[list[float]]:
+    """指接边 / 一排插孔上 A 齿（凸齿）占的区间，沿边从起点量（mm，不含 play）。和 boxes 的 FingerJointEdge / FingerHoles 画法一致：
+    两头各留 leftover / 2，之后每个齿宽 finger、齿间 space；放不下正常的齿时画一个 leftover / 2 宽的小齿。"""
+    st = edge.settings
+    f, s = float(st.finger or 0), float(st.space or 0)
+    t, play = float(st.thickness or 0), float(getattr(st, "play", 0) or 0)
+    fingers, leftover = edge.calcFingers(length, bolts)
+    if fingers == 0 and f and leftover > 0.75 * t and leftover > 4 * play:
+        fingers = 1
+        f = leftover = leftover / 2.0
+    return [[round(leftover / 2.0 + i * (s + f), 4), round(leftover / 2.0 + i * (s + f) + f, 4)] for i in range(int(fingers))]
+
+
 class Recorder:
     """挂到 boxes 实例上，记录每个零件的坐标系."""
 
@@ -166,10 +179,15 @@ class Recorder:
             k = "h"
         if length <= 0:
             return
+        iv = None
+        if k != "X":
+            bolts = (a[1] if len(a) > 1 else kw.get("bedBolts")) if kind == "edge" else (a[4] if len(a) > 4 else kw.get("bedBolts"))
+            iv = _finger_intervals(edge, length, bolts)
         self.joint_events.append({
             "part": box.surface._p, "k": k, "p0": p0, "p1": p1, "len": length,
             "sig": [round(float(getattr(st, n, 0) or 0), 4) for n in ("finger", "space", "surroundingspaces")],
             "angle": round(float(getattr(st, "angle", 90) or 0), 3),
+            "iv": iv, "t": float(getattr(st, "thickness", 0) or 0), "play": float(getattr(st, "play", 0) or 0),
         })
 
     def joints_for(self, part: Any, inv: Affine) -> list[dict]:
@@ -179,7 +197,8 @@ class Recorder:
                 continue
             a, b = inv * ev["p0"], inv * ev["p1"]
             out.append({"k": ev["k"], "a": [round(a[0], 4), round(a[1], 4)], "b": [round(b[0], 4), round(b[1], 4)],
-                        "len": round(ev["len"], 4), "sig": ev["sig"], "angle": ev["angle"]})
+                        "len": round(ev["len"], 4), "sig": ev["sig"], "angle": ev["angle"],
+                        "iv": ev.get("iv"), "t": round(ev.get("t", 0.0), 4), "play": round(ev.get("play", 0.0), 4)})
         return out
 
     def detach(self) -> None:
@@ -602,16 +621,22 @@ def assemble(name: str, box: Any, parts: list[dict], joints: bool = True) -> dic
     按 id 存），通用装配只改位置。joints=False：只要 id / 名字 / mirror（导出时用），不算通用装配。
     """
     summary = _assemble_base(name, box, parts)
-    if not joints or name in JOINT_DENY:
+    if not joints:
         return summary
-    import copy
-    backup = [copy.copy(p) for p in parts]
+    if name not in JOINT_DENY:
+        import copy
+        backup = [copy.copy(p) for p in parts]
+        try:
+            summary = _attach_by_joints(parts, summary, _pair_table().get(name), name)
+        except Exception:
+            for p, q in zip(parts, backup):       # 通用装配出错不能影响原来的结果
+                p.clear()
+                p.update(q)
     try:
-        summary = _attach_by_joints(parts, summary, _pair_table().get(name), name)
-    except Exception:
-        for p, q in zip(parts, backup):       # 通用装配出错不能影响原来的结果
-            p.clear()
-            p.update(q)
+        sketch_joints(parts, summary)
+    except Exception:                         # 只是给「放进设计」用的附加信息，出错不影响模型
+        for p in parts:
+            p["sketch_joints"] = []
     return summary
 
 
@@ -1680,3 +1705,111 @@ def pose_report(parts: list[dict], t: float, poses: dict[str, list[float]],
             report[who[x]][k].append(who[y])
             report[who[y]][k].append(who[x])
     return report
+
+
+# ------------------------------------------------------------------ D9：「放进设计」带上卡榫配对
+
+def _inside_count(outer, pts) -> int:
+    return sum(1 for q in pts if _inside(q, outer))
+
+
+def _sketch_joint(p: dict, j: dict, t: float) -> dict | None:
+    """把生成器记下的一条卡榫（名义坐标）换成二维画板的卡榫格式（web/sketch2d.js 的 jointMeta / mortiseMeta）：
+    a → b 是「底线」（A 齿、B 齿都从它往外凸一个板厚；插槽是孔的中线），c = a + 朝外的单位法线（插槽：a + 左手法线），
+    iv = A 齿的区间。boxes 的凸齿边 f 画在名义矩形的边上 = 底线；凹齿边 F 画在外面一个板厚，往里挪一个板厚才是底线。
+    斜角的指接（angle ≠ 90）画板表示不了，不转。"""
+    k, iv = j.get("k"), j.get("iv")
+    if k not in ("f", "F", "h") or not iv or abs(abs(float(j.get("angle", 90))) - 90) > 1e-6:
+        return None
+    ax, ay = j["a"]
+    bx, by = j["b"]
+    L = math.hypot(bx - ax, by - ay)
+    if L < 1e-6:
+        return None
+    ux, uy = (bx - ax) / L, (by - ay) / L
+    lx, ly = -uy, ux                                          # 左手法线
+    d = float(j.get("t") or t)
+    fin = [float(x) for x in (iv[0][1] - iv[0][0], (iv[1][0] - iv[0][1]) if len(iv) > 1 else 0.0)]
+    base = {"iv": [[round(s, 3), round(e, 3)] for s, e in iv], "k": len(iv), "depth": round(d, 4), "L": round(L, 3),
+            "mode": "width", "count": len(iv), "tab": round(fin[0], 3), "gap": round(fin[1], 3), "gen": True}
+    if k == "h":
+        return {"type": "mortise", **base, "play": round(float(j.get("play") or 0), 4),
+                "a": [ax, ay], "b": [bx, by], "c": [round(ax + lx, 4), round(ay + ly, 4)]}
+    # 哪边是板里面：沿边取几处，往两侧各挪半个板厚，落在轮廓里的多的那边
+    samples = [((ax + ux * L * s), (ay + uy * L * s)) for s in (0.1, 0.23, 0.37, 0.5, 0.63, 0.77, 0.9)]
+    left = _inside_count(p["outer"], [(x + lx * d / 2, y + ly * d / 2) for x, y in samples])
+    right = _inside_count(p["outer"], [(x - lx * d / 2, y - ly * d / 2) for x, y in samples])
+    nx, ny = (-lx, -ly) if left >= right else (lx, ly)        # 朝外
+    if k == "F":
+        ax, ay, bx, by = ax - nx * d, ay - ny * d, bx - nx * d, by - ny * d
+    r = lambda v: round(v, 4)  # noqa: E731
+    return {"type": "a" if k == "f" else "b", **base, "a": [r(ax), r(ay)], "b": [r(bx), r(by)], "c": [r(ax + nx), r(ay + ny)]}
+
+
+def _same_iv(u, v, L, tol=0.05) -> tuple[bool, bool]:
+    """(正向一致, 反向一致)"""
+    def eq(x, y):
+        return len(x) == len(y) and all(abs(a[0] - b[0]) < tol and abs(a[1] - b[1]) < tol for a, b in zip(x, y))
+    mir = [[L - e, L - s] for s, e in reversed(v)]
+    return eq(u, v), eq(u, mir)
+
+
+def sketch_joints(parts: list[dict], summary: dict, tol: float = 0.75) -> None:
+    """给每块板加 part["sketch_joints"]：二维画板格式的卡榫。模型拼好了的，按 3D 位置找出配成对的两条边，写同一个 pair。
+
+    配对的判断和画板的 mateOptions 一致：A 边的底线落在 B 边的底线上（两块板各取正面或反面），
+    插槽是 A 边的底线落在孔中线往旁边挪半个板厚的地方。还要一样长、齿位一致（方向反了按镜像比）。"""
+    import numpy as np
+    t = float(summary.get("thickness") or 3.0)
+    for p in parts:
+        p["sketch_joints"] = [sj for sj in (_sketch_joint(p, j, t) for j in p.get("joints") or []) if sj]
+    if not summary.get("assembled"):
+        return
+
+    def lines(p, j, shift=0.0):
+        M = _np_matrix(p["matrix"])
+        a, b = np.array(j["a"], float), np.array(j["b"], float)
+        u = (b - a) / max(np.linalg.norm(b - a), 1e-9)
+        v = np.array([-u[1], u[0]])
+        out = []
+        for s in ((shift, -shift) if shift else (0.0,)):
+            for z in (0.0, float(j["depth"])):
+                pa, pb = a + v * s, b + v * s
+                out.append(((M @ [pa[0], pa[1], z, 1.0])[:3], (M @ [pb[0], pb[1], z, 1.0])[:3]))
+        return out
+
+    # 弯板的 matrix 只是整块板的位置，各段的真实位置要按弯法算：不参与配对（画板的磁吸也把它当平板）
+    placed = [p for p in parts if p.get("id") != "reference" and _is_placed(p) and not p.get("bend")]
+    A = [(p, j) for p in placed for j in p["sketch_joints"] if j["type"] == "a"]
+    B = [(p, j) for p in placed for j in p["sketch_joints"] if j["type"] in ("b", "mortise")]
+    LA = [lines(p, j) for p, j in A]
+    LB = [lines(p, j, float(j["depth"]) / 2 if j["type"] == "mortise" else 0.0) for p, j in B]
+    cands = []
+    for ia, (pa, ja) in enumerate(A):
+        la = LA[ia]
+        for ib, (pb, jb) in enumerate(B):
+            if pb is pa or abs(ja["L"] - jb["L"]) > 0.3:
+                continue
+            fwd, rev = _same_iv(ja["iv"], jb["iv"], jb["L"])
+            if not (fwd or rev):
+                continue
+            lb = LB[ib]
+            best = None
+            for a0, a1 in la:
+                for b0, b1 in lb:
+                    if fwd:
+                        e = max(np.linalg.norm(a0 - b0), np.linalg.norm(a1 - b1))
+                        best = e if best is None else min(best, e)
+                    if rev:
+                        e = max(np.linalg.norm(a0 - b1), np.linalg.norm(a1 - b0))
+                        best = e if best is None else min(best, e)
+            if best is not None and best <= tol:
+                cands.append((best, ia, ib))
+    used_a, used_b, n = set(), set(), 0
+    for _e, ia, ib in sorted(cands):
+        if ia in used_a or ib in used_b:
+            continue
+        used_a.add(ia)
+        used_b.add(ib)
+        n += 1
+        A[ia][1]["pair"] = B[ib][1]["pair"] = f"g{n}"

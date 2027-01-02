@@ -156,7 +156,7 @@ SeedLaser/（Mac 上的文件夹名仍是 SeedBoxes）
   - 改算法后：跑 `scripts/assembly_lab/exam.py`、`boxes_exam.py`（能咬合、拼对分开报）、`scripts/assembly_survey.py --write`，再对照成品照片看一遍（`docs/assembly-photo-review.md`）；板件数变了要重新跑 `learn_pairs.py`
   - 轮廓点很多的板（OrganPipe 上千个点）要分批算，一次全算会用几个 GB 内存（`pair_eval_many`）
 - **一次画几块板的模型**：boxes 的 Part 是按画的先后分的，和板不一一对应。`Recorder._regroup` 按「一条线落在哪块板里就归哪块板」重新分：一次 move 画好几块的拆开（id 是「原 id-2、-3……」，排在最后，原有 id 不变），画到一半插进去的别的板不会带走侧板的插孔。一圈轮廓分几截画的（h 边的圆角板、餐具篮）先首尾相接连回一圈再认（`_join_open`）。只改分组，不改线条和位置
-- **卡榫记录**：`model3d.Recorder` 在生成时记下每块板的指接卡榫，放在 `part["joints"]`（名义坐标）：`f` 凸齿边、`F` 凹齿边、`h` 一排插孔的中线、`X` 活铰链段。记录靠在 `FingerJointEdge` / `FingerHoles` / `FlexEdge` 的 `__call__` 上套一层（`_install_edge_hooks`，类级别；没有 Recorder 时原样调用，`tests/py/test_joint_record.py` 验证导出的图逐字节不变）。现在只用来判断活铰链，D9 会用到
+- **卡榫记录**：`model3d.Recorder` 在生成时记下每块板的指接卡榫，放在 `part["joints"]`（名义坐标）：`f` 凸齿边、`F` 凹齿边、`h` 一排插孔的中线、`X` 活铰链段。记录靠在 `FingerJointEdge` / `FingerHoles` / `FlexEdge` 的 `__call__` 上套一层（`_install_edge_hooks`，类级别；没有 Recorder 时原样调用，`tests/py/test_joint_record.py` 验证导出的图逐字节不变）。用来判断活铰链；`model3d.sketch_joints` 再把它换成二维画板格式的 `part["sketch_joints"]`（带齿区间 iv，拼好的按 3D 位置配对、写 pair，标 `gen: true`），「放进设计」把它们放进轮廓图形的 joints（D9）。生成器的卡榫只给连接清单用，`freeAutoAssemble` 不用它们拼；快速建模的板有的摆法带镜像，`connStates` 检查时先换成正常摆法、允许 A 边那块翻面（`mateOptions(…, flipA)`）
 - **弯板（活铰链，`assembly_bend.py`）**：切缝之间的直段是「硬段」，当成一块块平板；端板轮廓上的圆弧是「软段」要贴的路。结果多一个 `bends`：`{板: {axis, s, m}}`——沿 `axis` 方向一串横截面 `s` 各自相对整块板 pose 的 4×4 `m`，两个横截面之间线性过渡。快速建模放在 `part["bend"]`，自由设计存在 `project.bends[id]`（没有 pose 的板一律当平的）；前端 `bendOf(p)` 取用，改了摆放后调 `view.repose(p)`（弯法变了会重做这块板的网格）。`pose_report`、`assembly_steps` 都要把 `bends` 传进去。穿透只查硬段
   - 只有切缝、没有生成器记录时，软段的头尾估计得有零点几毫米出入，用卡榫反推校准（`_calibrate`）
   - 改算法后跑 `scripts/assembly_lab/bend_exam.py`（加 `--bare` 当成导入的图纸）

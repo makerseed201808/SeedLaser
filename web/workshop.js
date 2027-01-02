@@ -1133,10 +1133,21 @@ async function importToDesign() {
   const src = (W.model ? W.model.parts : []).filter((p) => !dis.has(p.id) && p.id !== 'reference');
   if (!src.length) { toast('这个模型没有可识别的板件，放不进设计', 'error'); return; }
   const parts = []; const sketches = {}; const poses = {}; const bends = {};
+  // D9：生成器画的卡榫（后端 model3d.sketch_joints）放进画板，连接清单能看到、能检查。配对号换成新的：同一个模型放两次不串
+  const stamp = Date.now().toString(36) + (uidCounter++).toString(36);
+  const newPair = {};
+  const jointsFor = (p) => (p.sketch_joints || []).map((j) => {
+    const q = { ...j, id: 'j' + Date.now().toString(36) + (uidCounter++).toString(36), a: j.a.slice(), b: j.b.slice(), c: j.c.slice(), iv: j.iv.map((x) => x.slice()) };
+    if (j.pair) q.pair = newPair[j.pair] || (newPair[j.pair] = `gp${stamp}-${j.pair}`);
+    return q;
+  });
   src.forEach((p) => {
     const id = 'p' + Date.now().toString(36) + (uidCounter++).toString(36);
     // 板件局部坐标 = 模型里的轮廓坐标，这样模型的装配矩阵可以直接当 3D 装配位置用
-    const items = [{ id: 'outline', mode: 'cut', role: 'outline', paths: [{ closed: true, segs: polySegs(p.outer) }] }];
+    const outline = { id: 'outline', mode: 'cut', role: 'outline', paths: [{ closed: true, segs: polySegs(p.outer) }] };
+    const js = jointsFor(p);
+    if (js.length) outline.joints = js;
+    const items = [outline];
     (p.holes || []).forEach((h, i) => items.push({ id: 'hole' + i, mode: 'cut', paths: [{ closed: true, segs: polySegs(h) }] }));
     (p.extra || []).forEach((h, i) => { if (h.length > 2) items.push({ id: 'extra' + i, mode: 'cut', paths: [{ closed: true, segs: polySegs(h) }] }); });
     (p.etch || []).forEach((h, i) => { if (h.length > 2) items.push({ id: 'etch' + i, mode: 'engrave', paths: [{ closed: true, segs: polySegs(h) }] }); });
@@ -1876,12 +1887,15 @@ function connStates(rep) {
   byPair.forEach((ends, pair) => {
     if (ends.length !== 2 || ends[0].pid === ends[1].pid) return;       // 半个配对 / 同一块板：二维检查已经报了
     const [P, Q] = ends;
-    const qp = mateOptions(Q.j, P.j, t);                                // Q 局部 → P 局部
-    const pq = mateOptions(P.j, Q.j, t);                                // P 局部 → Q 局部
+    const qp = mateOptions(Q.j, P.j, t, true);                          // Q 局部 → P 局部（A 边那块翻过面也算）
+    const pq = mateOptions(P.j, Q.j, t, true);                          // P 局部 → Q 局部
     if (!qp.length && !pq.length) { out[pair] = { state: 'nomate', why: '3D 里拼不上：两条边的长度或齿位对不上' }; return; }
     if (!poses[P.pid] || !poses[Q.pid]) return;                         // 还没拼装过：不判断
-    const MP = new THREE.Matrix4().fromArray(poseOf(partById(P.pid)));
-    const MQ = new THREE.Matrix4().fromArray(poseOf(partById(Q.pid)));
+    // 带镜像的摆法（快速建模放进来的板有这种）换成占同一块地方的正常摆法：板厚方向反过来（z → t − z）
+    const S = new THREE.Matrix4().makeTranslation(0, 0, t).multiply(new THREE.Matrix4().makeScale(1, 1, -1));
+    const proper = (M) => (M.determinant() < 0 ? M.multiply(S) : M);
+    const MP = proper(new THREE.Matrix4().fromArray(poseOf(partById(P.pid))));
+    const MQ = proper(new THREE.Matrix4().fromArray(poseOf(partById(Q.pid))));
     const rel = MP.clone().invert().multiply(MQ);
     const relInv = rel.clone().invert();
     const mated = qp.some((F) => near(F, rel)) || pq.some((F) => near(F, relInv));
@@ -2251,7 +2265,9 @@ function sameIv(a, b, L, reversed) {
   return a.every(([s, e], i) => Math.abs(s - bb[i][0]) < 0.2 && Math.abs(e - bb[i][1]) < 0.2);
 }
 
-function mateOptions(jq, jp, t) {
+// flipA：A 边那块板翻过面也算（检查用，D9）。画板里配卡榫拼装时 A 边那块的正面总是朝外（不传），
+// 快速建模放进来的板有的是翻过面摆的（3D 里一样，只是正反面不同），检查连接时要认得出来
+function mateOptions(jq, jp, t, flipA) {
   const Q = jointFrame(jq);
   const P = jointFrame(jp);
   if (Math.abs(Q.L - P.L) > 0.6) return [];
@@ -2276,6 +2292,7 @@ function mateOptions(jq, jp, t) {
     if (pair === 'a+b') {
       for (const sd of [1, -1]) {
         add(ux, ez.clone().multiplyScalar(-sd), P.n.clone(), at(sig).add(ez.clone().multiplyScalar(sd > 0 ? t : 0)));
+        if (flipA && jq.type === 'a') add(ux, ez.clone().multiplyScalar(-sd), P.n.clone().negate(), at(sig).add(ez.clone().multiplyScalar(sd > 0 ? t : 0)).add(P.n.clone().multiplyScalar(t)));
       }
     } else if (pair === 'a+slot') {
       for (const zs of [1, -1]) {
@@ -2707,11 +2724,13 @@ async function freeAutoAssemble() {
   const t = W.model.thickness || 3;
   const dis = new Set(W.project.disabled);
   const every = W.model.parts.filter((p) => !dis.has(p.id) && p.id !== 'reference').map((p) => p.id);
-  const ids = every.filter((id) => jointsOf(id).length);
+  // 生成器画的卡榫（放进设计带来的，gen）只给连接清单用：拼装交给通用装配（和快速建模同一套，对照成品照片核对过），结果不因 D9 改变
+  const own = (id) => jointsOf(id).filter((j) => !j.gen);
+  const ids = every.filter((id) => own(id).length);
   const links = [];
   for (let i = 0; i < ids.length; i++) {
     for (let k = i + 1; k < ids.length; k++) {
-      jointsOf(ids[i]).forEach((ja) => jointsOf(ids[k]).forEach((jb) => {
+      own(ids[i]).forEach((ja) => own(ids[k]).forEach((jb) => {
         if (ja.pair && jb.pair && ja.pair !== jb.pair) return;     // 画板里配过对的边只和自己的另一半拼
         if (mateOptions(ja, jb, t).length || mateOptions(jb, ja, t).length) links.push({ a: ids[i], b: ids[k], ja, jb });
       }));
