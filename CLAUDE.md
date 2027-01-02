@@ -100,6 +100,7 @@ SeedLaser/（Mac 上的文件夹名仍是 SeedBoxes）
 ├── model3d.py              快速建模的 3D 模型 / 自动装配 / 干涉检查 / 字体（见上节）
 ├── assembler.py            通用自动装配（D 线）：只看轮廓认卡榫、摸索怎么拼，由 model3d.assemble / free_assembly 调用（算法和成绩见 docs/assembly-algorithm.md）
 ├── assembly_pairs.py       Boxes 模型的配对表，scripts/assembly_lab/learn_pairs.py 生成，不要手改
+├── upstream_fixes.py       修上游生成器图纸里确定的错误（现在只有 Arcade 侧板多画的一圈辅助线），backend._init_generators 登记时替换出错的方法；每条要有成品照片等证据
 ├── assembly_bend.py        弯板（活铰链）：沿端板的圆角弯起来，再把别的板交给 assembler 接上；由 model3d._solve_cached 调用
 ├── assembly_path.py        装配顺序（逐块拆下来再倒过来），由 model3d.assembly_steps 调用
 ├── sketch2d.py             二维草图 → 导出图纸 / 3D 几何（展平、实体判定、补偿、水口、共边、文字排版、描摹）

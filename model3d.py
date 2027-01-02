@@ -616,9 +616,9 @@ def assemble(name: str, box: Any, parts: list[dict], joints: bool = True) -> dic
 
 
 # 通用装配能拼出来、但对照成品照片看过结果不对的生成器（继续平铺显示）。2027-01-01 用新算法重新看过一遍：
-#   Arcade、AirPurifier：大半块板没装对地方；CarbonFilter：124 块板只拼出几段散件；Rotary：55 块只拼出几段零散的条
+#   AirPurifier：大半块板没装对地方（Arcade 原来也在这里：2027-01-02 修好上游侧板图纸、改了选起点的规则后拼对了，见 tests/py/test_arcade.py）；CarbonFilter：124 块板只拼出几段散件；Rotary：55 块只拼出几段零散的条
 #   Silverware：上游图纸里侧壁的插孔低了 3 mm（surroundingWall 的 extend_corners 没算 h 边的宽度），中间的隔板插不进去；SevenSegmentPattern：是一组孔的图案，不是盒子
-JOINT_DENY = {"Arcade", "AirPurifier", "CarbonFilter", "Rotary", "Silverware", "SevenSegmentPattern"}
+JOINT_DENY = {"AirPurifier", "CarbonFilter", "Rotary", "Silverware", "SevenSegmentPattern"}
 
 
 # 「哪边朝上」按形状猜不准的生成器：哪块板、它的图纸哪个方向朝上（x 右 / y 上 / z 图纸面），再加 True = 前后再转半圈。对照成品照片定的
@@ -626,6 +626,7 @@ STAND = {
     "DrillBox": ("front", "+y"), "DiscRack": ("part-1", "+y"), "PaintStorage": ("part-6", "+z"), "SBCMicroRack": ("part-1", "-x"),
     "SlantedTray": ("part-4", "+y"), "Console": ("part-1", "+y"), "WallSlottedHolder": ("part-2", "+z"), "PizzaShovel": ("part-1", "-z"),
     "DisplayShelf": ("part-1", "+y"), "FatBallDispenser": ("part-3", "+z"), "SpicesRack": ("part-7", "+y", True),
+    "Arcade": ("part-1", "-z"), "ShutterBox": ("part-7", "-z"),
 }
 # 几种拼法一样卡得上、但名字已经说明是哪一种的生成器：让这两块板离得最远的那种（Z 形梁的两条边在两侧，拼成 U 形就不对了）
 APART = {"ZBeam": ("part-1", "part-3")}

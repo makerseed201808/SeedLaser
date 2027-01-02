@@ -1444,7 +1444,15 @@ class Search:
                 continue
             ok.sort(key=lambda o: -o[0])
             tot = 1.0 + sum(math.exp(min(30.0, o[0])) for o in ok)
-            p1 = math.exp(min(30.0, ok[0][0])) / tot
+            # 这个空位有多确定：同一块板占同一个位置、同时卡进两块以上的板、只是正放 / 反放、前后掉头，分数又和第一名完全一样的几种摆法，
+            # 本来就分不出来（交给后面的摆正），只算一种。不然它们互相摊薄，一个明明最好的空位会排到一个「只有一种摆法」
+            # 但差得多的空位后面（Arcade 的底板）。位置不一样的并列摆法照旧分开算：那是真的不确定。
+            e1 = math.exp(min(30.0, ok[0][0]))
+            q0 = ok[0][1]
+            b0 = m.rp[q0].aabb(ok[0][3][2])
+            same = lambda o: (o[1] == q0 and o[0] >= ok[0][0] - 1e-6 and ok[0][5][3] >= 2                  # noqa: E731
+                              and all(np.abs(x - y).max() < 1.2 * m.rp[q0].t for x, y in zip(m.rp[q0].aabb(o[3][2]), b0)))
+            p1 = e1 / (1.0 + e1 + sum(math.exp(min(30.0, o[0])) for o in ok[1:] if not same(o)))
             out.append((p1, slot, ok, tot))
             if not full and p1 > P['sure']:
                 break
@@ -1457,7 +1465,8 @@ class Search:
         g = self.slots(s)
         if not g:
             return []
-        p1, slot, ok, tot = g[0]
+        _p, slot, ok, tot = g[0]
+        p1 = math.exp(min(30.0, ok[0][0])) / tot
         out = []
         T = P['temp']
         for sc, q, ck, e, f, ag in ok[:P['branch']]:
@@ -1578,7 +1587,9 @@ def explore(sr: Search, left, rounds):
     cand = [i for i in left if model.nr[model.cls[i]] > 0]
     if len(cand) < 2:
         return []
-    cand.sort(key=lambda i: (-model.nr[model.cls[i]], -model.plates[i].gross))
+    # 起点：卡榫多的板。板中间的一排排孔按两倍算：别的板都要插进来，它最能定住整体（Arcade 的侧板、格架的侧墙）
+    inner = [sum(x.n for x in st if not x.edge and x.kind != 'slot' and x.n >= 2) for st in model.st]
+    cand.sort(key=lambda i: (-(model.nr[model.cls[i]] + inner[model.cls[i]]), -model.plates[i].gross))
     roots, seen = [], set()
     for r in cand:
         if model.cls[r] not in seen:

@@ -46,7 +46,7 @@ DinRailBox、Keypad、NemaMount、OrganPipe、PoleHook、Rack10Box、Rack19HalfW
 
 ## 看过不对，关掉自动装配（保持平铺，6 个）
 
-- Arcade、AirPurifier：大半块板没装对地方。
+- AirPurifier：大半块板没装对地方。（Arcade 原来也在这里；2027-01-02 修好上游侧板图纸、改了选起点的规则后和照片一致：斜的侧板、带喇叭孔的面板、键盘面板、放屏幕的开口都对，12 块里装上 10 块，`tests/py/test_arcade.py`。）
 - CarbonFilter：124 块板只拼出几段散件。
 - Rotary：55 块只拼出几段零散的条。
 - Silverware（餐具篮）：上游图纸里侧壁的插孔低了 3 mm（画侧壁的 `surroundingWall` 没算底边插孔那一条的宽度），中间的隔板插不进去。

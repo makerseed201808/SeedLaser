@@ -23,6 +23,7 @@ import boxes.generators as gen_module
 
 import model3d
 import freedesign
+import upstream_fixes
 
 
 # 边缘字符 (e/f/F/...) → 描述（如 "Straight Edge"），由 boxes 提供
@@ -342,6 +343,7 @@ def _init_generators() -> None:
                 # self.UI == "web" 决定暴露 label_text 还是 label_file。
                 # 这与上游 boxesserver 的做法一致（boxes/scripts/boxesserver.py:133）。
                 cls.UI = "web"
+                upstream_fixes.apply(cls)      # 上游图纸里确定的错误（见 upstream_fixes.py）
                 _GENERATORS[cls.__name__] = cls
                 group_name = getattr(cls, "ui_group", "Misc")
                 group = gen_module.ui_groups_by_name.get(
